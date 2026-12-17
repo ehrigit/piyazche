@@ -33,8 +33,9 @@ EXIT CODES:
     4  not implemented in this build (an enabled transport or strategy)
     5  unavailable: no inbound service is enabled, or the listener cannot bind
 
-Phase 2 provides the local SOCKS5 listener (CONNECT, no authentication,
-loopback only) and direct TCP outbound. Transports, traffic strategies, and
-path selection are not implemented; enabling them makes `run` and `check`
-exit with code 4.
+The local SOCKS5 listener (CONNECT, no authentication, loopback only) uses
+direct TCP outbound. Segmentation (application-level write splitting of the
+TLS ClientHello) is implemented. Transports, SNI rewriting, padding, and path
+selection are not: enabling a transport is refused, and SNI or padding exit
+with code 4 under `unsupported_combination = \"reject\"`.
 ";

@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
-use piyazche_net::coordination::{Coordination, CoordinationError, Plan};
+use piyazche_net::coordination::{
+    ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Issue, IssueKind, Subject,
+};
+use piyazche_net::StrategyId;
 use piyazche_net::outbound::{ConnectFailure, Destination, Host, OutboundEngine};
 use piyazche_net::{EndReason, Event};
 
@@ -154,13 +157,22 @@ fn every_connection_thread_finishes_before_serve_returns() {
     assert_all_closed(&events);
 }
 
+fn ctx(destination: &Destination) -> ConnectionContext {
+    ConnectionContext {
+        id: 1,
+        destination: destination.clone(),
+    }
+}
+
 struct RefuseAll;
 
 impl Coordination for RefuseAll {
-    fn plan(&self, _destination: &Destination) -> Result<Plan, CoordinationError> {
-        Err(CoordinationError::NotImplemented {
-            feature: "transports.webtunnel",
-        })
+    fn plan(&self, _context: &ConnectionContext) -> Result<ConnectionPlan, CoordinationError> {
+        Err(CoordinationError::Rejected(vec![Issue {
+            subject: Subject::Strategy(StrategyId::Padding),
+            kind: IssueKind::Unsupported,
+            reason: "test refusal",
+        }]))
     }
 }
 
@@ -172,10 +184,8 @@ fn refusing_coordination_blocks_the_connection_with_a_reply() {
     };
     let engine = OutboundEngine::new(Arc::new(RefuseAll), Duration::from_secs(1));
     assert!(matches!(
-        engine.connect(&destination),
-        Err(ConnectFailure::Coordination(
-            CoordinationError::NotImplemented { .. }
-        ))
+        engine.connect(&ctx(&destination)),
+        Err(ConnectFailure::Coordination(CoordinationError::Rejected(_)))
     ));
 }
 
@@ -193,7 +203,7 @@ fn direct_connect_with_no_time_budget_reports_timeout_without_connecting() {
         Duration::ZERO,
     );
     assert_eq!(
-        engine.connect(&destination).err(),
+        engine.connect(&ctx(&destination)).err(),
         Some(ConnectFailure::Timeout)
     );
 }
@@ -210,7 +220,7 @@ fn domain_that_cannot_resolve_is_a_resolution_failure() {
         Duration::from_secs(5),
     );
     let started = Instant::now();
-    let failure = engine.connect(&destination).err();
+    let failure = engine.connect(&ctx(&destination)).err();
     assert!(
         matches!(
             failure,

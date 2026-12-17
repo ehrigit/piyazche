@@ -1,17 +1,24 @@
 //! Bidirectional forwarding between a client and a destination.
 //!
-//! Each direction runs on a scoped thread with short read timeouts, so every
-//! blocking call notices shutdown and idle expiry within one poll interval.
-//! Buffers are fixed-size; memory per connection does not grow with traffic.
+//! Each direction runs with short read timeouts, so every blocking call notices
+//! shutdown and idle expiry within one poll interval. Buffers are fixed-size, so
+//! memory per connection does not grow with traffic.
+//!
+//! When a strategy is planned for the opening bytes, the uplink first runs the
+//! first-flight step (see [`crate::strategy::segmentation`]) and then the
+//! ordinary pump. Every byte is forwarded exactly once, in order.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown as NetShutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::event::EndReason;
+use crate::event::{EndReason, Event};
 use crate::shutdown::Shutdown;
+use crate::strategy::segmentation::{apply_first_flight, FirstFlightOutcome, SegmentationSettings};
+use crate::strategy::StrategyId;
 
 /// Read timeout used to poll for shutdown and idle expiry.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -19,12 +26,25 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Size of each direction's transfer buffer.
 const BUFFER_BYTES: usize = 16 * 1024;
 
+/// A strategy step to run on the client's opening bytes.
+pub struct FirstFlightSpec {
+    /// Per-run connection number, for events.
+    pub id: u64,
+    pub settings: SegmentationSettings,
+    /// How long the step may wait for a complete ClientHello.
+    pub wait: Duration,
+    /// Where the step reports what it decided.
+    pub events: Sender<Event>,
+}
+
 /// Totals for one relayed connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RelayOutcome {
     pub bytes_up: u64,
     pub bytes_down: u64,
     pub end: EndReason,
+    /// The first-flight decision, when one was planned.
+    pub first_flight: Option<FirstFlightOutcome>,
 }
 
 struct Pumped {
@@ -32,17 +52,18 @@ struct Pumped {
     end: EndReason,
 }
 
-/// Forwards bytes both ways until both directions finish, one side fails,
-/// the connection is idle for `idle`, or shutdown is requested.
+/// Forwards bytes both ways until both directions finish, one side fails, the
+/// connection is idle for `idle`, or shutdown is requested.
 ///
-/// A finished direction half-closes the write side of its peer, so the
-/// other direction can still complete. Both sockets are closed before this
-/// returns, and the function does not return until both threads have ended.
+/// A finished direction half-closes the write side of its peer, so the other
+/// direction can still complete. Both sockets are closed before this returns,
+/// and the function does not return until both threads have ended.
 pub fn relay(
     client: TcpStream,
     upstream: TcpStream,
     idle: Duration,
     shutdown: &Shutdown,
+    first_flight: Option<FirstFlightSpec>,
 ) -> RelayOutcome {
     let started = Instant::now();
     let last_activity = AtomicU64::new(0);
@@ -53,21 +74,127 @@ pub fn relay(
         let _ = stream.set_write_timeout(Some(idle));
     }
 
-    let (up, down) = thread::scope(|scope| {
-        let uplink =
-            scope.spawn(|| pump(&client, &upstream, idle, shutdown, &last_activity, started));
-        let downlink = pump(&upstream, &client, idle, shutdown, &last_activity, started);
-        let uplink = uplink.join().unwrap_or(Pumped {
-            bytes: 0,
-            end: EndReason::Error,
+    let client_ref = &client;
+    let upstream_ref = &upstream;
+    let last_ref = &last_activity;
+    let (up, first, down) = thread::scope(|scope| {
+        let uplink = scope.spawn(move || {
+            uplink(
+                client_ref,
+                upstream_ref,
+                idle,
+                shutdown,
+                last_ref,
+                started,
+                first_flight,
+            )
         });
-        (uplink, downlink)
+        let downlink = pump(&upstream, &client, idle, shutdown, &last_activity, started);
+        // A panicked uplink cannot report its byte count. The direction is
+        // reported as an error with zero bytes, which can under-count bytes
+        // already forwarded. This is a known limitation, and no panic is
+        // expected. Both sockets are closed so the peer sees the failure.
+        let (uplink, first) = match uplink.join() {
+            Ok(result) => result,
+            Err(_) => {
+                close_both(client_ref, upstream_ref);
+                (
+                    Pumped {
+                        bytes: 0,
+                        end: EndReason::Error,
+                    },
+                    None,
+                )
+            }
+        };
+        (uplink, first, downlink)
     });
 
     RelayOutcome {
         bytes_up: up.bytes,
         bytes_down: down.bytes,
         end: most_severe(up.end, down.end),
+        first_flight: first,
+    }
+}
+
+/// The client-to-destination direction: optional first-flight step, then pump.
+fn uplink(
+    client: &TcpStream,
+    upstream: &TcpStream,
+    idle: Duration,
+    shutdown: &Shutdown,
+    last_activity: &AtomicU64,
+    started: Instant,
+    first_flight: Option<FirstFlightSpec>,
+) -> (Pumped, Option<FirstFlightOutcome>) {
+    let Some(spec) = first_flight else {
+        return (
+            pump(client, upstream, idle, shutdown, last_activity, started),
+            None,
+        );
+    };
+
+    // Ask for each write to leave immediately. This is a request: the OS may
+    // still coalesce writes, so no packet boundary is promised.
+    let _ = upstream.set_nodelay(true);
+
+    let mut reader: &TcpStream = client;
+    let mut writer: &TcpStream = upstream;
+    let step = apply_first_flight(&mut reader, &mut writer, spec.settings, spec.wait, shutdown);
+    let outcome = step.outcome;
+
+    // Report the decision before anything else. A dropped receiver only means
+    // the listener has stopped, so the send result is ignored.
+    match outcome {
+        FirstFlightOutcome::Applied { writes } => {
+            let _ = spec.events.send(Event::StrategyApplied {
+                id: spec.id,
+                strategy: StrategyId::Segmentation,
+                writes,
+            });
+        }
+        FirstFlightOutcome::Skipped(reason) => {
+            let _ = spec.events.send(Event::StrategySkipped {
+                id: spec.id,
+                strategy: StrategyId::Segmentation,
+                reason,
+            });
+        }
+        FirstFlightOutcome::Stopped | FirstFlightOutcome::Failed(_) => {}
+    }
+
+    let carried = Pumped {
+        bytes: step.forwarded,
+        end: EndReason::Completed,
+    };
+    match outcome {
+        FirstFlightOutcome::Stopped => {
+            close_both(client, upstream);
+            (
+                Pumped {
+                    end: EndReason::Shutdown,
+                    ..carried
+                },
+                Some(outcome),
+            )
+        }
+        FirstFlightOutcome::Failed(_) => {
+            close_both(client, upstream);
+            (
+                Pumped {
+                    end: EndReason::Error,
+                    ..carried
+                },
+                Some(outcome),
+            )
+        }
+        FirstFlightOutcome::Applied { .. } | FirstFlightOutcome::Skipped(_) => {
+            touch(last_activity, started);
+            let mut pumped = pump(client, upstream, idle, shutdown, last_activity, started);
+            pumped.bytes += carried.bytes;
+            (pumped, Some(outcome))
+        }
     }
 }
 

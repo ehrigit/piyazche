@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use piyazche_net::coordination::DirectOnly;
+use piyazche_net::coordination::{Coordinator, DirectOnly, ExecutionPlan};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
 use piyazche_net::outbound::OutboundEngine;
 use piyazche_net::{Event, ServeSummary, Shutdown};
@@ -108,13 +108,42 @@ impl Harness {
         handshake: Duration,
         idle: Duration,
     ) -> Option<Self> {
+        Self::try_start_with(
+            ip,
+            max_connections,
+            handshake,
+            idle,
+            Arc::new(DirectOnly),
+        )
+    }
+
+    /// Starts the server with a coordinator built from `plan`, so tests can run
+    /// a real strategy through the real pipeline.
+    pub fn start_with_plan(plan: ExecutionPlan) -> Self {
+        Self::try_start_with(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            64,
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+            Arc::new(Coordinator::new(plan)),
+        )
+        .expect("start SOCKS5 server")
+    }
+
+    fn try_start_with(
+        ip: IpAddr,
+        max_connections: usize,
+        handshake: Duration,
+        idle: Duration,
+        coordination: Arc<dyn piyazche_net::coordination::Coordination>,
+    ) -> Option<Self> {
         let config = ServerConfig {
             listen: SocketAddr::new(ip, 0),
             max_connections,
             handshake_timeout: handshake,
             idle_timeout: idle,
         };
-        let engine = OutboundEngine::new(Arc::new(DirectOnly), Duration::from_secs(5));
+        let engine = OutboundEngine::new(coordination, Duration::from_secs(5));
         let server = Socks5Server::bind(config, engine).ok()?;
         let addr = server.local_addr().ok()?;
         let shutdown = Shutdown::new();

@@ -12,8 +12,11 @@ piyazche config validate --config config/example.toml
 
 ## Schema version and compatibility
 
-Phase 2 adds the `[inbound]` and `[outbound]` sections. Both are additive, so the
-schema stays at `config_version = 1`. Every Phase 1 file still loads with the same
+Phase 2 added the `[inbound]` and `[outbound]` sections. Phase 3 changes the
+meaning of the `[strategies.segmentation]` keys: `fragment_size` and
+`fragment_delay_ms` replace `min_chunk_bytes` and `max_chunk_bytes`. The old keys
+are still accepted and range-checked, but they are ignored and produce a notice.
+Both phases are additive, so the schema stays at `config_version = 1`. Every Phase 1 file still loads with the same
 meaning, and the new sections take their defaults when omitted. There is no
 migration step. A future change that alters the meaning of an existing key will
 bump `config_version`, and this build will refuse the newer version rather than
@@ -26,10 +29,11 @@ guess.
 - **reserved**: part of the schema for a later phase. It is checked and kept, but
   has no effect.
 
-Enabling a transport or strategy is validated. `run` and `check` then refuse with
-exit code 4 and say so. Nothing is started, and nothing is silently ignored.
+Enabling a transport is always refused: `run` and `check` exit 4 and say so, under
+either policy. Enabling a strategy is decided by the coordinator (see below). Nothing
+is started, and nothing is silently ignored.
 
-| Section | Status in Phase 2 |
+| Section | Status in Phase 3 |
 |---|---|
 | `config_version` | implemented |
 | `logging` | implemented |
@@ -41,7 +45,8 @@ exit code 4 and say so. Nothing is started, and nothing is silently ignored.
 | `selection` | validated only (selection is later) |
 | `paths` | validated only (reserved) |
 | `transports.webtunnel`, `transports.snowflake` | validated only; enabling them makes `run` and `check` exit 4 |
-| `strategies.sni`, `strategies.segmentation`, `strategies.padding` | validated only; enabling them makes `run` and `check` exit 4 |
+| `strategies.segmentation` | implemented: application-level ClientHello write splitting |
+| `strategies.sni`, `strategies.padding` | validated; enabling them is reported as not implemented (exit 4 under `reject`, dropped under `degrade`) |
 
 ## Rules for every file
 
@@ -178,22 +183,46 @@ Each transport is an independent toggle. Both default to disabled.
 No bridge line or credential belongs in this file. Enabling a transport here does
 not start it. `run` and `check` exit with code 4 instead.
 
+All strategies default to `enabled = false`. Parameters are checked even when a
+strategy is disabled.
+
 ### `[strategies.sni]`
 
 | Key | Type | Default |
 |---|---|---|
 | `enabled` | boolean | `false` |
 
+Not implemented. When enabled, the coordinator refuses the plan under `reject`, or
+drops SNI and reports it under `degrade`. No SNI value is read, rewritten, or
+spoofed. Changing the server name would need a TLS library hook that this build
+does not have.
+
 ### `[strategies.segmentation]`
 
 | Key | Type | Default | Range |
 |---|---|---|---|
 | `enabled` | boolean | `false` | |
-| `min_chunk_bytes` | integer | `16` | 1 to 16384 |
-| `max_chunk_bytes` | integer | `512` | 1 to 16384 |
+| `fragment_size` | integer | `32` | 1 to 1024 bytes |
+| `fragment_delay_ms` | integer | `10` | 0 to 250 milliseconds |
 
-Conflict: `min_chunk_bytes` must not exceed `max_chunk_bytes`. Parameters are
-checked even when the module is disabled.
+What it does: when the client's first bytes are one complete, well-formed TLS
+ClientHello record, that record is written to the destination in application-level
+writes of at most `fragment_size` bytes, with `fragment_delay_ms` between writes.
+Bytes are unchanged and in order. The write count is capped at 64, so a large
+`fragment_size` is raised when needed.
+
+What it does not do:
+
+- It is not TCP segmentation. An application write is not a TCP packet. The
+  operating system and the TCP stack decide segment boundaries, and may coalesce
+  writes. Counters count application writes and never estimate packets.
+- It does not guarantee that any network device is bypassed.
+- Anything that is not one complete ClientHello is forwarded unchanged, and the
+  reason is reported (`not_tls`, `not_client_hello`, `malformed`, `oversized`,
+  `spans_records`, `incomplete`, `timeout`).
+
+Legacy keys: `min_chunk_bytes` and `max_chunk_bytes` (1 to 16384, `min` must not
+exceed `max`) are still accepted. They are ignored and the loader prints a notice.
 
 ### `[strategies.padding]`
 
@@ -204,6 +233,28 @@ checked even when the module is disabled.
 | `max_overhead_percent` | integer | `10` | 0 to 100 |
 
 Conflict: when `enabled = true`, both budgets must be non-zero.
+
+Not implemented for direct TCP. Padding would become application data in an
+ordinary byte stream. It is refused under `reject` and dropped under `degrade`.
+A future transport must provide a framing layer where padding is safe.
+
+### Coordination (`[selection].unsupported_combination`)
+
+The coordinator builds one execution plan before any listener binds:
+
+- An enabled transport is always refused. There is no silent fallback to direct TCP.
+- Each enabled strategy must be implemented and have the capabilities the transport
+  provides.
+- Conflicts are checked. SNI conflicts with segmentation and padding, because the
+  order cannot be guaranteed without a TLS hook.
+- `reject` (default): any problem refuses the whole plan. Nothing starts, and every
+  problem is listed.
+- `degrade`: unsupported strategies and the later member of each conflict are
+  dropped, and each drop is reported.
+- Strategies run in the documented order: SNI, segmentation, padding.
+
+Fallback: no alternative transport exists in this build, so the fallback decision
+is always reported as "none".
 
 ### `[diagnostics]`
 
@@ -231,7 +282,8 @@ piyazche run --config config/example.toml
 ```
 
 1. The configuration is loaded and validated.
-2. If any transport or strategy is enabled, `run` exits 4 and nothing starts.
+2. The coordination plan is built. A transport that is enabled, or any strategy
+   refused under `reject`, makes `run` exit 4 and nothing starts.
 3. If `inbound.socks5.enabled` is `false`, `run` says that no inbound service is
    enabled and exits 5. Nothing is started.
 4. The listener binds. If the bind fails (for example, the port is in use), `run`
@@ -282,6 +334,10 @@ Running `piyazche run` with `</dev/null` or from a closed pipe stops it at once.
 - Resolution runs on a helper thread so the wait can be bounded. `getaddrinfo`
   cannot be cancelled, so after a timeout that helper finishes on its own and its
   result is discarded.
+- When segmentation is planned, the first bytes from the client are read, and the
+  ClientHello is written in fragments before ordinary relaying starts. The wait for a
+  complete record is bounded by `handshake_timeout_ms`. Bytes that are not eligible
+  are forwarded unchanged.
 - Relays forward bytes both ways with fixed 16 KiB buffers per direction. A
   finished direction half-closes its peer, so the reply can complete.
 - A relay closes when both directions finish, when no traffic flows for

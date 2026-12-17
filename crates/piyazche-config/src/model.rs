@@ -25,6 +25,9 @@ pub struct Config {
     pub transports: Transports,
     pub strategies: Strategies,
     pub diagnostics: Diagnostics,
+    /// Non-fatal notes from loading, such as deprecated keys that are accepted
+    /// and ignored. Empty for built-in defaults. Never affects validity.
+    pub notices: Vec<String>,
 }
 
 /// `[logging]`
@@ -183,14 +186,16 @@ pub struct ToggleConfig {
     pub enabled: bool,
 }
 
-/// `[strategies.segmentation]`
+/// `[strategies.segmentation]`: user-space write segmentation of the initial
+/// TLS ClientHello record. The writes are application-level. The OS and the TCP
+/// stack decide the wire segments, so this does not control packet boundaries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentationConfig {
     pub enabled: bool,
-    /// Smallest user-space write chunk, in bytes.
-    pub min_chunk_bytes: u32,
-    /// Largest user-space write chunk, in bytes.
-    pub max_chunk_bytes: u32,
+    /// Size of each application write of the ClientHello record, in bytes.
+    pub fragment_size: u32,
+    /// Pause between consecutive writes, in milliseconds.
+    pub fragment_delay_ms: u32,
 }
 
 /// `[strategies.padding]`
@@ -268,8 +273,8 @@ impl Default for Config {
                 sni: ToggleConfig::default(),
                 segmentation: SegmentationConfig {
                     enabled: false,
-                    min_chunk_bytes: 16,
-                    max_chunk_bytes: 512,
+                    fragment_size: 32,
+                    fragment_delay_ms: 10,
                 },
                 padding: PaddingConfig {
                     enabled: false,
@@ -281,6 +286,7 @@ impl Default for Config {
                 max_events: 256,
                 upload: UploadPolicy::Never,
             },
+            notices: Vec::new(),
         }
     }
 }

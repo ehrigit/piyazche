@@ -1,10 +1,15 @@
 //! Events emitted by the listener. They carry no destinations, client
-//! addresses, or payload, so the CLI can log them safely.
+//! addresses, host names, or payload, so the CLI can log them safely.
+//!
+//! Connections are identified only by a per-run number. Strategy and transport
+//! names are fixed identifiers, and reasons are fixed words.
 
 use std::io;
 use std::time::Duration;
 
 use crate::outbound::ConnectFailure;
+use crate::strategy::segmentation::SkipReason;
+use crate::strategy::StrategyId;
 
 /// Why a client's handshake did not complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +94,16 @@ pub struct ServeSummary {
     pub accepted: u64,
     /// Connections closed immediately because the limit was reached.
     pub rejected: u64,
+    /// Relayed connections that ended (any reason).
+    pub completed: u64,
+    /// Connections that failed before relaying: handshake or connect.
+    pub failed: u64,
+    /// Most connections open at the same time during the run.
+    pub peak_active: u64,
+    /// Connections where segmentation wrote the ClientHello.
+    pub segmented_connections: u64,
+    /// Application writes made by segmentation, in total. Not packet counts.
+    pub segmented_writes: u64,
 }
 
 /// One thing that happened. `id` is a per-run counter, not an address.
@@ -102,7 +117,23 @@ pub enum Event {
     ConnectionRejected { id: u64 },
     /// The client never completed a valid handshake.
     HandshakeFailed { id: u64, reason: HandshakeFailure },
-    /// The destination could not be reached. The client received a reply code.
+    /// The destination was reached under this transport and relaying begins.
+    ConnectionStarted { id: u64, transport: &'static str },
+    /// A strategy ran on this connection's opening bytes.
+    StrategyApplied {
+        id: u64,
+        strategy: StrategyId,
+        /// Application writes made by the strategy.
+        writes: u32,
+    },
+    /// A planned strategy did not run on this connection, and why.
+    StrategySkipped {
+        id: u64,
+        strategy: StrategyId,
+        reason: SkipReason,
+    },
+    /// The destination could not be reached, or coordination refused the
+    /// connection. The client received a reply code.
     ConnectFailed { id: u64, reason: ConnectFailure },
     /// A connection finished, with totals and the reason it ended.
     ConnectionClosed { id: u64, summary: ConnectionSummary },

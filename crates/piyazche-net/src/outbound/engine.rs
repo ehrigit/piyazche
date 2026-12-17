@@ -1,4 +1,7 @@
 //! Connection establishment with explicit timeouts and typed failures.
+//!
+//! The engine asks the coordinator for a plan, then carries the connection
+//! that the plan describes. Phase 3 has one transport, direct TCP.
 
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -7,7 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{Destination, Host};
-use crate::coordination::{Coordination, CoordinationError, Plan};
+use crate::coordination::{
+    ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Transport,
+};
 
 /// Why an outbound connection failed. Carries no addresses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +29,7 @@ pub enum ConnectFailure {
     ResolutionFailed,
     /// Any other socket error.
     Failed,
-    /// Coordination declined to plan this connection.
+    /// Coordination refused the connection. Nothing was opened.
     Coordination(CoordinationError),
 }
 
@@ -43,7 +48,14 @@ impl ConnectFailure {
     }
 }
 
-/// Opens outbound connections as directed by a [`Coordination`] implementation.
+/// A connected outbound stream and the plan it was opened under.
+#[derive(Debug)]
+pub struct Connected {
+    pub stream: TcpStream,
+    pub plan: ConnectionPlan,
+}
+
+/// Opens outbound connections as the coordinator directs.
 pub struct OutboundEngine {
     coordination: Arc<dyn Coordination>,
     connect_timeout: Duration,
@@ -59,19 +71,21 @@ impl OutboundEngine {
         }
     }
 
-    /// Connects to `destination` as the coordination plan directs.
-    pub fn connect(&self, destination: &Destination) -> Result<TcpStream, ConnectFailure> {
-        match self.coordination.plan(destination) {
-            Ok(Plan::Direct) => connect_direct(destination, self.connect_timeout),
-            Err(error) => Err(ConnectFailure::Coordination(error)),
-        }
+    /// Plans and opens the connection for `context`. Coordination is consulted
+    /// first, so a refused plan opens no socket.
+    pub fn connect(&self, context: &ConnectionContext) -> Result<Connected, ConnectFailure> {
+        let plan = self
+            .coordination
+            .plan(context)
+            .map_err(ConnectFailure::Coordination)?;
+        let stream = match plan.transport {
+            Transport::Direct => connect_direct(&context.destination, self.connect_timeout)?,
+        };
+        Ok(Connected { stream, plan })
     }
 }
 
-fn connect_direct(
-    destination: &Destination,
-    timeout: Duration,
-) -> Result<TcpStream, ConnectFailure> {
+fn connect_direct(destination: &Destination, timeout: Duration) -> Result<TcpStream, ConnectFailure> {
     let deadline = Instant::now() + timeout;
     let addresses = match &destination.host {
         Host::Ip(ip) => vec![SocketAddr::new(*ip, destination.port)],

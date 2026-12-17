@@ -186,10 +186,12 @@ impl ModuleId {
 
     /// Whether this build contains a runtime implementation of the module.
     ///
-    /// Phase 1 implements no module. A module must never be reported as
-    /// working unless this returns true and its tests pass.
+    /// Phase 3 implements one strategy: segmentation (application-level write
+    /// splitting). Everything else is reported as not implemented. A module
+    /// must never be reported as working unless this returns true and its
+    /// tests pass.
     pub const fn is_implemented(self) -> bool {
-        false
+        matches!(self, Self::Segmentation)
     }
 }
 
@@ -198,6 +200,8 @@ impl ModuleId {
 pub enum ModuleState {
     /// Disabled in configuration; it will never be started.
     Disabled,
+    /// Enabled in configuration, and this build runs it.
+    EnabledImplemented,
     /// Enabled in configuration, but this build cannot run it.
     EnabledNotImplemented,
 }
@@ -205,14 +209,14 @@ pub enum ModuleState {
 impl ModuleState {
     /// Derives the state from the configured `enabled` flag.
     ///
-    /// Phase 1 has no implemented modules, so an enabled module is always
-    /// reported as not implemented. A later phase must add an `Enabled` state
-    /// here together with an implementation, never before it.
-    pub const fn for_module(_id: ModuleId, enabled: bool) -> Self {
-        if enabled {
-            Self::EnabledNotImplemented
-        } else {
-            Self::Disabled
+    /// An enabled module is reported as implemented only when
+    /// [`ModuleId::is_implemented`] says so. The state describes configuration
+    /// and build support, not whether a plan accepted the module.
+    pub const fn for_module(id: ModuleId, enabled: bool) -> Self {
+        match (enabled, id.is_implemented()) {
+            (false, _) => Self::Disabled,
+            (true, true) => Self::EnabledImplemented,
+            (true, false) => Self::EnabledNotImplemented,
         }
     }
 
@@ -220,6 +224,7 @@ impl ModuleState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
+            Self::EnabledImplemented => "enabled-implemented",
             Self::EnabledNotImplemented => "enabled-not-implemented",
         }
     }
@@ -271,18 +276,16 @@ mod tests {
     }
 
     #[test]
-    fn no_module_is_implemented_in_phase_1() {
+    fn only_segmentation_is_implemented_and_states_follow_that() {
         for id in ModuleId::ALL {
-            assert!(
-                !id.is_implemented(),
-                "{} must not be implemented yet",
-                id.name()
-            );
             assert_eq!(ModuleState::for_module(id, false), ModuleState::Disabled);
-            assert_eq!(
-                ModuleState::for_module(id, true),
+            let expected = if id == ModuleId::Segmentation {
+                ModuleState::EnabledImplemented
+            } else {
                 ModuleState::EnabledNotImplemented
-            );
+            };
+            assert_eq!(ModuleState::for_module(id, true), expected, "{}", id.name());
+            assert_eq!(id.is_implemented(), id == ModuleId::Segmentation);
         }
     }
 

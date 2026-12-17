@@ -28,6 +28,8 @@ pub(crate) mod limits {
     pub(crate) const COOLDOWN_SECS: Bounds = Bounds::new(0, 3_600);
     pub(crate) const ENDPOINT_PORT: Bounds = Bounds::new(1, 65_535);
     pub(crate) const CHUNK_BYTES: Bounds = Bounds::new(1, 16_384);
+    pub(crate) const FRAGMENT_SIZE: Bounds = Bounds::new(1, 1_024);
+    pub(crate) const FRAGMENT_DELAY_MS: Bounds = Bounds::new(0, 250);
     pub(crate) const PADDING_MAX_BYTES: Bounds = Bounds::new(0, 65_536);
     pub(crate) const PADDING_OVERHEAD_PERCENT: Bounds = Bounds::new(0, 100);
     pub(crate) const MAX_EVENTS: Bounds = Bounds::new(1, 10_000);
@@ -292,22 +294,15 @@ fn validate_strategies(strategies: &Strategies) -> Result<(), ConfigError> {
 
 fn validate_segmentation(segmentation: &SegmentationConfig) -> Result<(), ConfigError> {
     check_range(
-        "strategies.segmentation.min_chunk_bytes",
-        segmentation.min_chunk_bytes,
-        limits::CHUNK_BYTES,
+        "strategies.segmentation.fragment_size",
+        segmentation.fragment_size,
+        limits::FRAGMENT_SIZE,
     )?;
     check_range(
-        "strategies.segmentation.max_chunk_bytes",
-        segmentation.max_chunk_bytes,
-        limits::CHUNK_BYTES,
-    )?;
-    if segmentation.min_chunk_bytes > segmentation.max_chunk_bytes {
-        return Err(conflict(
-            "strategies.segmentation.min_chunk_bytes",
-            "min_chunk_bytes must not exceed max_chunk_bytes",
-        ));
-    }
-    Ok(())
+        "strategies.segmentation.fragment_delay_ms",
+        segmentation.fragment_delay_ms,
+        limits::FRAGMENT_DELAY_MS,
+    )
 }
 
 fn validate_padding(padding: &PaddingConfig) -> Result<(), ConfigError> {

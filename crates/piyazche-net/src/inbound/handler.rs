@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use super::socks5::{
     self, Address, ProtocolError, Reply, CMD_CONNECT, METHOD_NO_ACCEPTABLE, METHOD_NO_AUTH,
 };
+use crate::coordination::ConnectionContext;
 use crate::event::{ConnectionSummary, Event, HandshakeFailure};
-use crate::outbound::{relay, ConnectFailure, Destination, Host, OutboundEngine};
+use crate::outbound::{relay, ConnectFailure, Destination, FirstFlightSpec, Host, OutboundEngine};
 use crate::shutdown::Shutdown;
 
 /// How often a blocked handshake read wakes to check for shutdown.
@@ -87,8 +88,10 @@ pub(crate) fn handle(client: TcpStream, id: u64, context: &Context, events: &Sen
         }
     };
 
-    let upstream = match context.engine.connect(&destination) {
-        Ok(stream) => stream,
+    // Coordination decides the plan, then the engine opens it. A refused plan
+    // opens no socket.
+    let connected = match context.engine.connect(&ConnectionContext { id, destination }) {
+        Ok(connected) => connected,
         Err(reason) => {
             let _ = socks5::write_reply(
                 &mut &client,
@@ -100,23 +103,39 @@ pub(crate) fn handle(client: TcpStream, id: u64, context: &Context, events: &Sen
         }
     };
 
-    let bound = upstream
+    let _ = events.send(Event::ConnectionStarted {
+        id,
+        transport: connected.plan.transport.name(),
+    });
+
+    let bound = connected
+        .stream
         .local_addr()
         .unwrap_or_else(|_| socks5::unspecified_address());
     if socks5::write_reply(&mut &client, Reply::Succeeded, bound).is_err() {
-        let _ = events.send(Event::ConnectionClosed {
+        // No relay was started, so this is not a relay error. The client went
+        // away before the connection could be used.
+        let _ = events.send(Event::ConnectFailed {
             id,
-            summary: ConnectionSummary {
-                bytes_up: 0,
-                bytes_down: 0,
-                duration: started.elapsed(),
-                end: crate::event::EndReason::Error,
-            },
+            reason: ConnectFailure::Failed,
         });
         return;
     }
 
-    let outcome = relay(client, upstream, context.idle_timeout, &context.shutdown);
+    // The first-flight step waits no longer than the handshake allows.
+    let first_flight = connected.plan.first_flight.map(|settings| FirstFlightSpec {
+        id,
+        settings,
+        wait: context.handshake_timeout,
+        events: events.clone(),
+    });
+    let outcome = relay(
+        client,
+        connected.stream,
+        context.idle_timeout,
+        &context.shutdown,
+        first_flight,
+    );
     let _ = events.send(Event::ConnectionClosed {
         id,
         summary: ConnectionSummary {

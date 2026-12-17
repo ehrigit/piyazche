@@ -34,7 +34,7 @@ pub(crate) fn from_table(table: Table) -> Result<Config, ConfigError> {
     let endpoints = endpoints(&mut root)?;
     let selection = selection(&mut root, &defaults)?;
     let transports = transports(&mut root)?;
-    let strategies = strategies(&mut root, &defaults)?;
+    let (strategies, notices) = strategies(&mut root, &defaults)?;
     let diagnostics = diagnostics(&mut root, &defaults)?;
 
     root.finish()?;
@@ -51,6 +51,7 @@ pub(crate) fn from_table(table: Table) -> Result<Config, ConfigError> {
         transports,
         strategies,
         diagnostics,
+        notices,
     };
     config.validate()?;
     Ok(config)
@@ -287,11 +288,15 @@ fn transport(parent: &mut Section, name: &str) -> Result<TransportConfig, Config
     })
 }
 
-fn strategies(root: &mut Section, defaults: &Config) -> Result<Strategies, ConfigError> {
+fn strategies(
+    root: &mut Section,
+    defaults: &Config,
+) -> Result<(Strategies, Vec<String>), ConfigError> {
     let d = &defaults.strategies;
     let mut s = root
         .section("strategies")?
         .unwrap_or_else(|| Section::empty("strategies"));
+    let mut notices = Vec::new();
 
     let sni = {
         let mut sni = s
@@ -309,13 +314,34 @@ fn strategies(root: &mut Section, defaults: &Config) -> Result<Strategies, Confi
             .unwrap_or_else(|| Section::empty("strategies.segmentation"));
         let value = SegmentationConfig {
             enabled: seg.flag("enabled")?.unwrap_or(sd.enabled),
-            min_chunk_bytes: seg
-                .ranged("min_chunk_bytes", limits::CHUNK_BYTES)?
-                .unwrap_or(sd.min_chunk_bytes),
-            max_chunk_bytes: seg
-                .ranged("max_chunk_bytes", limits::CHUNK_BYTES)?
-                .unwrap_or(sd.max_chunk_bytes),
+            fragment_size: seg
+                .ranged("fragment_size", limits::FRAGMENT_SIZE)?
+                .unwrap_or(sd.fragment_size),
+            fragment_delay_ms: seg
+                .ranged("fragment_delay_ms", limits::FRAGMENT_DELAY_MS)?
+                .unwrap_or(sd.fragment_delay_ms),
         };
+        // Phase 2 keys. They are still range-checked and ordered, so an older
+        // file that was valid stays valid. They no longer change behaviour, and
+        // the loader says so instead of ignoring them silently.
+        let min: Option<u32> = seg.ranged("min_chunk_bytes", limits::CHUNK_BYTES)?;
+        let max: Option<u32> = seg.ranged("max_chunk_bytes", limits::CHUNK_BYTES)?;
+        if let (Some(min), Some(max)) = (min, max) {
+            if min > max {
+                return Err(ConfigError::new(
+                    ConfigErrorKind::Conflict,
+                    "min_chunk_bytes must not exceed max_chunk_bytes",
+                )
+                .for_key("strategies.segmentation.min_chunk_bytes"));
+            }
+        }
+        for (key, present) in [("min_chunk_bytes", min.is_some()), ("max_chunk_bytes", max.is_some())] {
+            if present {
+                notices.push(format!(
+                    "strategies.segmentation.{key} is accepted but ignored in this build; use fragment_size and fragment_delay_ms"
+                ));
+            }
+        }
         seg.finish()?;
         value
     };
@@ -339,12 +365,16 @@ fn strategies(root: &mut Section, defaults: &Config) -> Result<Strategies, Confi
     };
 
     s.finish()?;
-    Ok(Strategies {
-        sni,
-        segmentation,
-        padding,
-    })
+    Ok((
+        Strategies {
+            sni,
+            segmentation,
+            padding,
+        },
+        notices,
+    ))
 }
+
 
 fn diagnostics(root: &mut Section, defaults: &Config) -> Result<Diagnostics, ConfigError> {
     let d = &defaults.diagnostics;

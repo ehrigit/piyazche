@@ -7,9 +7,11 @@
 # documentation-range addresses (RFC 5737). Real bridge lines, tokens, and
 # private keys must never be placed in a checked-in file. See docs/configuration.md.
 #
-# Phase 2: `[inbound.socks5]` starts a local SOCKS5 listener on loopback when
-# enabled, and connects directly over TCP. Other sections marked "reserved" are
-# checked and stored for later phases and have no effect yet.
+# `[inbound.socks5]` starts a local SOCKS5 listener on loopback when enabled, and
+# connects directly over TCP. `[strategies.segmentation]` splits the TLS
+# ClientHello into application-level writes (not TCP packets) when enabled.
+# SNI and padding are reported as not implemented. Sections marked "reserved"
+# are checked and stored for later phases and have no effect yet.
 
 config_version = 1
 
@@ -74,14 +76,26 @@ enabled = false
 # executable = "/absolute/path/to/transport/executable"   # required when enabled = true
 
 # Traffic-handling strategies are independent and disabled by default.
+# Experimental strategies stay off unless you enable them.
+#
+# `unsupported_combination` in [selection] decides what happens when an enabled
+# strategy cannot run: "reject" refuses to start, "degrade" starts without it
+# and reports which strategy was dropped. Enabled transports are always refused.
+
+# Not implemented in this build. Enabling it is refused under "reject" and
+# reported as dropped under "degrade". Nothing is rewritten.
 [strategies.sni]
 enabled = false
 
+# Application-level write splitting of the first TLS ClientHello record.
+# Bytes are never changed or reordered. This is not TCP segmentation: the OS may
+# still coalesce writes, so no packet boundary is promised.
 [strategies.segmentation]
 enabled = false
-min_chunk_bytes = 16           # 1..=16384; must not exceed max_chunk_bytes
-max_chunk_bytes = 512          # 1..=16384
+fragment_size = 32             # 1..=1024 bytes per application write
+fragment_delay_ms = 10         # 0..=250 ms between consecutive writes
 
+# Not implemented for direct TCP. Padding would corrupt an ordinary byte stream.
 [strategies.padding]
 enabled = false
 max_padding_bytes = 1024       # 0..=65536

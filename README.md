@@ -1,13 +1,16 @@
 # piyazche
 
 piyazche is a Rust command-line tool for censorship-resilient connectivity. The
-project is in **Phase 2**: a local SOCKS5 proxy and a direct-TCP connection engine,
-on top of the Phase 1 workspace, CLI, configuration, logging, and diagnostics.
+project is in **Phase 3**: a coordination layer that validates the enabled modules
+and builds an execution plan, plus one traffic strategy (application-level TLS
+ClientHello write segmentation), on top of the Phase 2 local SOCKS5 proxy and
+direct-TCP engine.
 
-**Direct TCP is not circumvention.** The Phase 2 proxy connects straight to the
+**Direct TCP is not circumvention.** The proxy connects straight to the
 destination, so the network sees the same connection an application would make
-itself. No DPI evasion, transport, or traffic strategy is implemented. Read the
-status table before relying on any feature.
+itself. Segmentation changes how the application writes its first bytes. It does
+not guarantee that any network device is bypassed, and it has not been measured
+against any real middlebox. Read the status table before relying on any feature.
 
 ## Status
 
@@ -26,16 +29,27 @@ status table before relying on any feature.
   no external requests and keeps no listener open
 - `piyazche diagnostics [--format json]`: local, redacted report
 - Structured logging to stderr (text or JSON), with run IDs and centralized redaction
+- Coordination (`coordination`): checks each enabled module before anything starts,
+  builds an execution plan (transport, strategies, order, dropped strategies), and
+  refuses unsupported plans. `unsupported_combination = "reject"` or `"degrade"`
+- Segmentation (`strategies.segmentation`): splits the first complete TLS ClientHello
+  record into application-level writes of `fragment_size` bytes, with
+  `fragment_delay_ms` between writes. Bytes are unchanged and in order. Anything
+  that is not one complete, well-formed ClientHello is forwarded unchanged and the
+  reason is reported. Counters count these application writes, not packets.
 
 ### Not implemented yet
 
 - Endpoint probing and health monitoring (`health`), and path selection. Health
   settings are validated only.
-- Coordination beyond direct connect: the `coordination` module is a trait with a
-  direct-only implementation; other planners return an explicit not-implemented result.
 - WebTunnel and Snowflake transports (`transports.*`): may be enabled in config,
-  but `run` and `check` exit `4` and nothing is started.
-- SNI, segmentation, and padding strategies (`strategies.*`): same handling.
+  but they are always refused (even under `degrade`) and nothing is started. Tor
+  transport integration is not implemented either.
+- SNI rewriting (`strategies.sni`): reported as not implemented. Nothing is rewritten
+  or spoofed.
+- Padding (`strategies.padding`): reported as not implemented. Direct TCP has no
+  framing where padding is safe, so no bytes are added.
+- TCP packet-level fragmentation. Only application-level write splitting exists.
 - Signal handling (Ctrl-C, SIGTERM). Stop `run` by closing standard input (Ctrl-D).
 - SOCKS5 `BIND` and `UDP ASSOCIATE` (refused with reply `0x07`).
 
@@ -68,9 +82,10 @@ standard input to stop.
 - [`config/example.toml`](config/example.toml): documented example configuration
 - [`docs/diagnostics.md`](docs/diagnostics.md): logging, redaction, and report schema
 - [`docs/testing.md`](docs/testing.md): how to run tests and what they cover
-- [`docs/adr/`](docs/adr/): architecture decisions. 0001 and 0003 are accepted for
-  Phase 1; 0002 and 0004 are proposed and not yet decided. Phase 2 uses `std::net`
-  with threads and no async runtime; ADR 0002 has not been updated to record that.
+- [`docs/adr/`](docs/adr/): architecture decisions. 0001, 0003, and 0005 are accepted.
+  0002 is accepted for Phases 2 and 3 (`std::net` with threads, no async runtime).
+  0005 records the Phase 3 strategy and coordination decisions, including why
+  segmentation is application-level only. 0004 is proposed and not yet decided.
 
 ## Layout
 
@@ -80,7 +95,7 @@ standard input to stop.
 | `crates/piyazche-config` | configuration model and validation |
 | `crates/piyazche-core` | shared types and exit codes |
 | `crates/piyazche-diagnostics` | logging, redaction, report |
-| `crates/piyazche-net` | SOCKS5 inbound, direct outbound engine, coordination trait, local bind health |
+| `crates/piyazche-net` | SOCKS5 inbound, direct outbound engine, coordination, segmentation strategy, local bind health |
 
 ## Privacy
 

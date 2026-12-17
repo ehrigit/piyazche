@@ -89,14 +89,13 @@ impl Socks5Server {
 
     /// Serves clients until `shutdown` is requested, then waits for every
     /// connection to finish. Events are delivered to `on_event` from this
-    /// thread only.
+    /// thread only. The returned summary is computed from the same events.
     pub fn serve(self, shutdown: &Shutdown, mut on_event: impl FnMut(Event)) -> ServeSummary {
-        let mut summary = ServeSummary::default();
+        let mut ledger = Ledger::default();
 
         if let Err(error) = self.listener.set_nonblocking(true) {
-            on_event(Event::AcceptFailed { kind: error.kind() });
-            on_event(Event::Stopped { summary });
-            return summary;
+            ledger.deliver(&mut on_event, Event::AcceptFailed { kind: error.kind() });
+            return ledger.finish(&mut on_event);
         }
 
         let (sender, receiver) = mpsc::channel::<Event>();
@@ -114,7 +113,7 @@ impl Socks5Server {
 
         thread::scope(|scope| loop {
             for event in receiver.try_iter() {
-                on_event(event);
+                ledger.deliver(&mut on_event, event);
             }
             if shutdown.is_requested() {
                 break;
@@ -124,22 +123,24 @@ impl Socks5Server {
                     next_id += 1;
                     let id = next_id;
                     if active.load(Ordering::SeqCst) >= max_connections {
-                        summary.rejected += 1;
+                        ledger.deliver(&mut on_event, Event::ConnectionRejected { id });
                         drop(stream);
-                        on_event(Event::ConnectionRejected { id });
                         continue;
                     }
                     if stream.set_nonblocking(false).is_err() {
                         drop(stream);
-                        on_event(Event::HandshakeFailed {
-                            id,
-                            reason: HandshakeFailure::IoError,
-                        });
+                        ledger.deliver(
+                            &mut on_event,
+                            Event::HandshakeFailed {
+                                id,
+                                reason: HandshakeFailure::IoError,
+                            },
+                        );
                         continue;
                     }
-                    summary.accepted += 1;
-                    active.fetch_add(1, Ordering::SeqCst);
-                    on_event(Event::ConnectionOpened { id });
+                    let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    ledger.note_peak(now_active);
+                    ledger.deliver(&mut on_event, Event::ConnectionOpened { id });
 
                     let guard = ActiveGuard(&active);
                     let sender = sender.clone();
@@ -152,7 +153,7 @@ impl Socks5Server {
                     thread::sleep(ACCEPT_POLL);
                 }
                 Err(error) => {
-                    on_event(Event::AcceptFailed { kind: error.kind() });
+                    ledger.deliver(&mut on_event, Event::AcceptFailed { kind: error.kind() });
                     thread::sleep(ACCEPT_BACKOFF);
                 }
             }
@@ -161,8 +162,50 @@ impl Socks5Server {
         // Every connection thread has finished, so no more events can arrive.
         drop(sender);
         for event in receiver.try_iter() {
-            on_event(event);
+            ledger.deliver(&mut on_event, event);
         }
+        ledger.finish(&mut on_event)
+    }
+}
+
+/// Totals kept from the event stream. Counting here, and not in the handlers,
+/// means the summary and the emitted events always agree.
+#[derive(Default)]
+struct Ledger {
+    summary: ServeSummary,
+}
+
+impl Ledger {
+    fn deliver(&mut self, on_event: &mut impl FnMut(Event), event: Event) {
+        self.count(&event);
+        on_event(event);
+    }
+
+    fn count(&mut self, event: &Event) {
+        let s = &mut self.summary;
+        match event {
+            Event::ConnectionOpened { .. } => s.accepted += 1,
+            Event::ConnectionRejected { .. } => s.rejected += 1,
+            Event::HandshakeFailed { .. } | Event::ConnectFailed { .. } => s.failed += 1,
+            Event::ConnectionClosed { .. } => s.completed += 1,
+            Event::StrategyApplied { writes, .. } => {
+                s.segmented_connections += 1;
+                s.segmented_writes += u64::from(*writes);
+            }
+            Event::AcceptFailed { .. }
+            | Event::ConnectionStarted { .. }
+            | Event::StrategySkipped { .. }
+            | Event::Stopped { .. } => {}
+        }
+    }
+
+    fn note_peak(&mut self, active: usize) {
+        let active = u64::try_from(active).unwrap_or(u64::MAX);
+        self.summary.peak_active = self.summary.peak_active.max(active);
+    }
+
+    fn finish(self, on_event: &mut impl FnMut(Event)) -> ServeSummary {
+        let summary = self.summary;
         on_event(Event::Stopped { summary });
         summary
     }

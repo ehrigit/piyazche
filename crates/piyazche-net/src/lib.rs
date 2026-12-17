@@ -3,16 +3,19 @@
 //! The data path is:
 //!
 //! ```text
-//! applications -> inbound::Socks5Server (SOCKS5 parsing, handshake, relay)
-//!              -> outbound::OutboundEngine (connect, timeouts)
-//!              -> coordination::Coordination (decides how to connect)
-//!              -> direct TCP
+//! applications -> inbound::Socks5Server (SOCKS5 parsing, handshake)
+//!              -> connection context (destination, per-run id)
+//!              -> coordination (validates the plan, once, before any listener)
+//!              -> outbound::OutboundEngine (carries the planned transport)
+//!              -> direct TCP destination
 //! ```
 //!
-//! The inbound server and the outbound engine do not know about each other's
-//! internals. The outbound engine takes a [`outbound::Destination`], never
-//! SOCKS5 types. Phase 2 carries every connection directly over TCP. No
-//! transport, traffic-shaping, or DPI-circumvention code exists in this crate.
+//! Transport selection and traffic strategies are separate. Direct TCP is the
+//! only transport. Segmentation is an application-level write split on the
+//! opening bytes, not TCP packet segmentation. SNI and padding are reported as
+//! not implemented. The inbound server and the outbound engine do not know each
+//! other's internals, and the outbound engine takes a [`outbound::Destination`],
+//! never SOCKS5 types.
 //!
 //! Only `std` is used. There is no `unsafe` code and no global mutable state.
 
@@ -23,9 +26,11 @@ pub mod health;
 pub mod inbound;
 pub mod outbound;
 pub mod shutdown;
+pub mod strategy;
 
 pub use error::NetError;
 pub use event::{ConnectionSummary, EndReason, Event, HandshakeFailure, ServeSummary};
+pub use strategy::{SegmentationSettings, StrategyId};
 pub use shutdown::Shutdown;
 
 /// Implementation status of each networking component, for `status` and
@@ -37,11 +42,15 @@ pub const SUBSYSTEM_STATUS: &[(&str, &str)] = &[
     ),
     (
         "outbound",
-        "implemented: direct TCP only; no transports or traffic strategies",
+        "implemented: direct TCP only; no other transport exists in this build",
     ),
     (
         "coordination",
-        "minimal: direct plan only; enabled transports and strategies are refused",
+        "implemented: validates enabled modules once; refuses enabled transports; segmentation runs; SNI and padding are reported as not implemented",
+    ),
+    (
+        "strategy.segmentation",
+        "implemented: application-level write splitting of the ClientHello; not TCP packet segmentation",
     ),
     (
         "health",

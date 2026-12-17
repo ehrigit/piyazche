@@ -1,16 +1,17 @@
 //! Outbound connection engine.
 //!
-//! The engine accepts a [`Destination`] and returns a connected TCP stream. It
-//! has no knowledge of SOCKS5. Phase 2 carries connections directly over TCP,
-//! which is a baseline for testing and not a circumvention mechanism.
+//! The engine accepts a [`Destination`] (inside a [`crate::coordination::ConnectionContext`])
+//! and returns a connected TCP stream plus the plan it was opened under. It has
+//! no knowledge of SOCKS5. Phase 3 carries connections directly over TCP. That
+//! is a baseline, not a circumvention mechanism.
 
 mod engine;
 mod relay;
 
 use std::net::IpAddr;
 
-pub use engine::{ConnectFailure, OutboundEngine};
-pub use relay::{relay, RelayOutcome};
+pub use engine::{Connected, ConnectFailure, OutboundEngine};
+pub use relay::{relay, FirstFlightSpec, RelayOutcome};
 
 /// Where a connection should go.
 #[derive(Debug, Clone, PartialEq, Eq)]

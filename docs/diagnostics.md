@@ -34,7 +34,7 @@ error described, so a broken file can still be reported.
   "selection": {"mode": "auto", "preferred": null, "fallback_enabled": true,
                 "unsupported_combination": "reject"},
   "endpoints_configured": 0,
-  "limitations": ["Phase 2 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.", "..."],
+  "limitations": ["Phase 3 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.", "..."],
   "events": {"dropped": 0, "items": []}
 }
 ```
@@ -79,14 +79,45 @@ same ID appears in every log line and in the report of one run.
 Event names are stable dotted identifiers, such as `config.loaded`,
 `config.invalid`, `command.started`, `command.finished`, and
 `command.not_implemented`. Networking events use the `net.` prefix:
-`net.listening`, `net.connection.opened`, `net.connection.rejected`,
-`net.connection.closed`, `net.handshake.failed`, `net.connect.failed`,
-`net.accept_failed`, `net.listener_failed`, `net.stopped`. `run.no_inbound_service`
-is emitted when `run` has nothing to serve.
 
-Connection events carry only a connection number, an error kind (for example
-`refused`, `timeout`, `resolve_failed`), and counters. They never carry the
-destination address, domain name, or payload bytes.
+| Event | When |
+|---|---|
+| `net.listening` | the listener is bound |
+| `net.connection.opened` | a client connection was accepted |
+| `net.connection.rejected` | closed because `max_connections` was reached |
+| `net.connection.started` | the destination was reached; relaying begins (transport named) |
+| `net.connection.completed` | a relayed connection ended normally, by idle timeout, or by shutdown |
+| `net.connection.failed` | a relayed connection ended on a socket error |
+| `net.handshake.failed` | the client never completed a valid handshake |
+| `net.connect.failed` | the destination could not be reached, or coordination refused |
+| `net.accept_failed`, `net.listener_failed` | accept or listener errors |
+| `net.stopped` | the listener stopped; carries the run totals |
+
+Strategy and coordination events:
+
+| Event | When |
+|---|---|
+| `coordination.plan.created` | the plan was built: transport, policy, applied and dropped counts |
+| `coordination.conflict.detected` | two requested strategies cannot run together |
+| `strategy.enabled` | a requested strategy is part of the plan |
+| `strategy.applied` | a strategy ran on one connection, with its application write count |
+| `strategy.skipped` | a planned strategy did not run on one connection, with the reason |
+| `strategy.unsupported` | a requested strategy cannot run in this build |
+
+Connection failures are split between `net.connection.failed` (a relay that broke)
+and `net.connect.failed` or `net.handshake.failed` (no relay was reached). A
+connection that never reached a relay is not reported as a failed relay.
+
+`run.no_inbound_service` is emitted when `run` has nothing to serve.
+
+`net.stopped` carries `accepted`, `rejected`, `completed`, `failed`, `peak_active`,
+`segmented_connections`, and `segmented_writes`. `peak_active` is the highest number
+of connections open at once. There is no live count after shutdown.
+
+Connection and strategy events carry only a connection number, a fixed strategy or
+transport name, an error kind (for example `refused`, `timeout`, `resolve_failed`),
+a fixed skip reason, and counters. They never carry the destination address, domain
+name, SNI value, or payload bytes.
 
 Log writes never change a command's exit code. If stderr is closed, the failure
 is counted, not raised.
@@ -147,9 +178,10 @@ field for a credential.
 
 ## Limitations
 
-- Redaction and privacy claims are tested for the Phase 1 code paths only.
-  Networking events are designed to carry no destination (`net/event.rs`), but no
-  test enforces that yet, and there is no planted-secret test over the networking path.
+- Redaction and privacy claims are tested for the configuration, CLI, and networking
+  event paths, using planted values. They do not prove that no other value can leak.
+  Networking and strategy events carry no destination, host name, SNI, or payload, and
+  the privacy tests check that for the planted cases.
 - The diagnostics report reflects configuration and the local bind check. It does
   not report live connection counts from `run`, which are only in the log.
 - Platform facts are informational. The Termux flag is set only when the

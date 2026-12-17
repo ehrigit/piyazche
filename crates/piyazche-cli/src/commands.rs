@@ -19,11 +19,15 @@ use piyazche_diagnostics::{
     now_rfc3339_utc, ConfigStatus, ConfigSummary, DiagnosticReport, EventSink, Json, ModuleSummary,
     Platform, SelectionSummary,
 };
-use piyazche_net::coordination::{self, DirectOnly};
+use piyazche_net::coordination::{
+    CoordinationSettings, Coordinator, ExecutionPlan, Issue, IssueKind, StrategyRequest,
+    StrategyState, Subject, UnsupportedPolicy,
+};
 use piyazche_net::health::{self, ListenerCheck};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
 use piyazche_net::outbound::OutboundEngine;
-use piyazche_net::{Event, Shutdown};
+use piyazche_net::strategy::segmentation::SegmentationSettings;
+use piyazche_net::{EndReason, Event, Shutdown, StrategyId};
 
 use crate::args::{Command, Invocation, OutputFormat};
 
@@ -32,10 +36,10 @@ const DEFAULT_EVENT_CAPACITY: usize = 256;
 
 /// Limitations that every report and status output states explicitly.
 pub(crate) const LIMITATIONS: &[&str] = &[
-    "Phase 2 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
-    "Direct TCP is not circumvention. Transports, traffic strategies, and path selection are not implemented.",
-    "WebTunnel and Snowflake transports are not implemented; enabling them is reported, never simulated.",
-    "SNI, segmentation, and padding strategies are not implemented.",
+    "Phase 3 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
+    "Direct TCP is not circumvention. Path selection and health probing are not implemented.",
+    "WebTunnel and Snowflake transports are not implemented; enabling them is refused, never simulated.",
+    "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
     "Endpoint health probing is not implemented; check bind-tests the local listener only.",
     "Only Linux x86_64 is a verified target; Linux aarch64 and Termux are not verified.",
     "Diagnostics stay local; nothing is uploaded.",
@@ -154,12 +158,112 @@ fn selection_summary(config: &Config) -> SelectionSummary {
     }
 }
 
-fn enabled_modules(config: &Config) -> Vec<&'static str> {
-    ModuleId::ALL
-        .iter()
-        .filter(|&&id| module_enabled(config, id))
-        .map(|id| id.config_path())
-        .collect()
+/// Builds the coordination plan from configuration. This is the single place
+/// where enabled modules are turned into requests, so `check`, `status`, and
+/// `run` always agree.
+fn build_plan(config: &Config) -> Result<ExecutionPlan, Vec<Issue>> {
+    let settings = coordination_settings(config)?;
+    ExecutionPlan::build(&settings)
+}
+
+/// Converts validated configuration into coordination requests. Out-of-range
+/// values are refused here as `InvalidParameters`, even though the config
+/// loader has already checked them.
+fn coordination_settings(config: &Config) -> Result<CoordinationSettings, Vec<Issue>> {
+    let mut strategies = Vec::new();
+    let mut invalid = Vec::new();
+
+    if config.strategies.sni.enabled {
+        strategies.push(StrategyRequest::Sni);
+    }
+    if config.strategies.segmentation.enabled {
+        let seg = &config.strategies.segmentation;
+        match SegmentationSettings::new(seg.fragment_size, seg.fragment_delay_ms) {
+            Ok(settings) => strategies.push(StrategyRequest::Segmentation(settings)),
+            Err(_) => invalid.push(piyazche_net::coordination::invalid_parameters(
+                StrategyId::Segmentation,
+            )),
+        }
+    }
+    if config.strategies.padding.enabled {
+        strategies.push(StrategyRequest::Padding);
+    }
+    if !invalid.is_empty() {
+        return Err(invalid);
+    }
+
+    let mut transports = Vec::new();
+    if config.transports.webtunnel.enabled {
+        transports.push("transports.webtunnel");
+    }
+    if config.transports.snowflake.enabled {
+        transports.push("transports.snowflake");
+    }
+
+    let policy = match config.selection.unsupported_combination {
+        piyazche_config::UnsupportedCombination::Reject => UnsupportedPolicy::Reject,
+        piyazche_config::UnsupportedCombination::Degrade => UnsupportedPolicy::Degrade,
+    };
+    Ok(CoordinationSettings {
+        enabled_transports: transports,
+        strategies,
+        policy,
+    })
+}
+
+/// Human-readable lines describing the coordination result: the transport,
+/// each strategy's state, and every unsupported feature. Used by `status` and
+/// `check` so the two never disagree.
+fn coordination_lines(plan: &Result<ExecutionPlan, Vec<Issue>>, config: &Config) -> Vec<String> {
+    let mut lines = Vec::new();
+    match plan {
+        Ok(plan) => {
+            lines.push(format!(
+                "coordination: plan ready (transport {}, policy {}, fallback {})",
+                plan.transport().name(),
+                plan.policy().as_str(),
+                "none (no alternative transport in this build)"
+            ));
+            for id in StrategyId::ORDER {
+                let state = match plan.state_of(id) {
+                    StrategyState::Applied => "applied".to_string(),
+                    StrategyState::Dropped(issue) => format!("dropped ({})", issue.reason),
+                    StrategyState::NotRequested => {
+                        if module_enabled_for(config, id) {
+                            "requested".to_string()
+                        } else {
+                            "disabled".to_string()
+                        }
+                    }
+                };
+                lines.push(format!("strategy {}: {state}", id.name()));
+            }
+        }
+        Err(issues) => {
+            lines.push("coordination: refused (nothing will start)".to_string());
+            for issue in issues {
+                lines.push(format!("  refused: {}", issue_text(issue)));
+            }
+        }
+    }
+    lines
+}
+
+fn module_enabled_for(config: &Config, id: StrategyId) -> bool {
+    match id {
+        StrategyId::Sni => config.strategies.sni.enabled,
+        StrategyId::Segmentation => config.strategies.segmentation.enabled,
+        StrategyId::Padding => config.strategies.padding.enabled,
+    }
+}
+
+/// Text describing one planning problem, for output.
+fn issue_text(issue: &Issue) -> String {
+    let subject = match issue.subject {
+        Subject::Transport(path) => path.to_string(),
+        Subject::Strategy(id) => id.config_path().to_string(),
+    };
+    format!("{subject} [{}]: {}", issue.kind.as_str(), issue.reason)
 }
 
 fn platform() -> Platform {
@@ -359,10 +463,18 @@ fn status<O: Write, E: Write>(
                     ),
                 );
             }
+            let plan = build_plan(config);
+            for line in coordination_lines(&plan, config) {
+                write_line(out, &line);
+            }
             write_line(out, &inbound_summary_text(config));
             write_line(
                 out,
                 "outbound: direct TCP only (inbound SOCKS5 traffic is forwarded to its destination)",
+            );
+            write_line(
+                out,
+                "active connections: 0 (status does not run the listener; see `run` for the live count)",
             );
             write_line(
                 out,
@@ -402,11 +514,47 @@ fn status<O: Write, E: Write>(
                 ),
                 ("inbound_socks5", socks5_json(config)),
                 ("outbound", Json::Str("direct_tcp".into())),
+                ("coordination", coordination_json(&build_plan(config))),
             ]);
             write_line(out, &json.render());
         }
     }
     EXIT_SUCCESS
+}
+
+/// JSON for the coordination result. Mirrors [`coordination_lines`].
+fn coordination_json(plan: &Result<ExecutionPlan, Vec<Issue>>) -> Json {
+    match plan {
+        Ok(plan) => Json::object([
+            ("status", Json::Str("ready".into())),
+            ("transport", Json::Str(plan.transport().name().into())),
+            ("policy", Json::Str(plan.policy().as_str().into())),
+            (
+                "fallback",
+                Json::Str("none (no alternative transport in this build)".into()),
+            ),
+            (
+                "applied",
+                Json::Array(
+                    plan.applied()
+                        .iter()
+                        .map(|id| Json::Str(id.name().into()))
+                        .collect(),
+                ),
+            ),
+            (
+                "dropped",
+                Json::Array(plan.dropped().iter().map(|i| Json::Str(issue_text(i))).collect()),
+            ),
+        ]),
+        Err(issues) => Json::object([
+            ("status", Json::Str("refused".into())),
+            (
+                "issues",
+                Json::Array(issues.iter().map(|i| Json::Str(issue_text(i))).collect()),
+            ),
+        ]),
+    }
 }
 
 fn module_json(module: &ModuleSummary) -> Json {
@@ -452,12 +600,16 @@ fn check<O: Write, E: Write>(
         Err(error) => return reject_invalid(loaded, error, sink),
     };
     let platform = platform();
-    let blocked = enabled_modules(config);
+    let plan = build_plan(config);
+    let blocked: Vec<String> = match &plan {
+        Ok(_) => Vec::new(),
+        Err(issues) => issues.iter().map(issue_text).collect(),
+    };
     let socks5 = &config.inbound.socks5;
 
     // Only the listener bind is tested, and only when it is enabled and nothing
     // blocks `run`. Nothing is started and no external host is contacted.
-    let listener = if socks5.enabled && blocked.is_empty() {
+    let listener = if socks5.enabled && plan.is_ok() {
         Some(health::check_listener(SocketAddr::new(
             socks5.listen_addr,
             socks5.port,
@@ -515,6 +667,9 @@ fn check<O: Write, E: Write>(
                     &format!("module {}: {}", module.config_path, module.state),
                 );
             }
+            for line in coordination_lines(&plan, config) {
+                write_line(out, &line);
+            }
             write_line(out, &format!("inbound.socks5 listener: {listener_text}"));
             write_line(
                 out,
@@ -531,8 +686,9 @@ fn check<O: Write, E: Write>(
                 ),
                 (
                     "enabled_unimplemented_modules",
-                    Json::Array(blocked.iter().map(|b| Json::Str((*b).into())).collect()),
+                    Json::Array(blocked.iter().map(|b| Json::Str(b.clone())).collect()),
                 ),
+                ("coordination", coordination_json(&plan)),
                 ("inbound_socks5_listener", Json::Str(listener_text)),
                 ("endpoint_checks", Json::Str("not_implemented".into())),
                 ("result", Json::Str(result_key.into())),
@@ -563,25 +719,24 @@ fn run<I: Read + Send + 'static, O: Write, E: Write>(
         Err(error) => return reject_invalid(loaded, error, sink),
     };
 
-    // Refuse before anything starts if any transport or strategy is enabled:
-    // running without it would silently change what the user asked for.
-    let enabled = enabled_modules(config);
-    if let Err(piyazche_net::coordination::CoordinationError::NotImplemented { feature }) =
-        coordination::ensure_direct_only(&enabled)
-    {
-        write_line(
-            sink.writer(),
-            &format!(
-                "run: not implemented: {feature} is enabled but cannot run in this build; nothing was started"
-            ),
-        );
-        sink.emit(
-            LogLevel::Warn,
-            "command.not_implemented",
-            &[("command", "run"), ("feature", feature)],
-        );
-        return ErrorCategory::NotImplemented.exit_code();
-    }
+    // The plan is built before anything starts. A refused plan binds nothing.
+    let plan = match build_plan(config) {
+        Ok(plan) => plan,
+        Err(issues) => {
+            emit_plan_issues(&issues, sink);
+            for issue in &issues {
+                write_line(
+                    sink.writer(),
+                    &format!("run: refused: {}", issue_text(issue)),
+                );
+            }
+            write_line(
+                sink.writer(),
+                "run: nothing was started (coordination refused the plan)",
+            );
+            return ErrorCategory::NotImplemented.exit_code();
+        }
+    };
 
     if !config.inbound.socks5.enabled {
         write_line(
@@ -592,12 +747,94 @@ fn run<I: Read + Send + 'static, O: Write, E: Write>(
         return ErrorCategory::Unavailable.exit_code();
     }
 
-    serve_socks5(config, input, out, sink)
+    emit_plan(&plan, sink);
+    serve_socks5(config, &plan, input, out, sink)
+}
+
+/// Emits the plan decision: one `coordination.plan.created` event, and one
+/// strategy event per requested strategy. Nothing here names a destination.
+fn emit_plan<E: Write>(plan: &ExecutionPlan, sink: &mut EventSink<E>) {
+    sink.emit(
+        LogLevel::Info,
+        "coordination.plan.created",
+        &[
+            ("transport", plan.transport().name()),
+            ("policy", plan.policy().as_str()),
+            ("applied", &plan.applied().len().to_string()),
+            ("dropped", &dropped_strategy_count(plan).to_string()),
+            ("fallback", "none_available"),
+        ],
+    );
+    for &id in plan.requested() {
+        match plan.state_of(id) {
+            StrategyState::Applied => sink.emit(
+                LogLevel::Info,
+                "strategy.enabled",
+                &[("strategy", id.name())],
+            ),
+            StrategyState::Dropped(issue) => sink.emit(
+                LogLevel::Warn,
+                "strategy.unsupported",
+                &[("strategy", id.name()), ("reason", issue.reason)],
+            ),
+            StrategyState::NotRequested => {}
+        }
+    }
+    for issue in plan.dropped() {
+        if issue.kind == IssueKind::Conflict {
+            sink.emit(
+                LogLevel::Warn,
+                "coordination.conflict.detected",
+                &[("reason", issue.reason)],
+            );
+        }
+    }
+}
+
+/// Number of distinct strategies that were dropped. A conflict and an
+/// unsupported drop can name the same strategy, so issues are not counted.
+fn dropped_strategy_count(plan: &ExecutionPlan) -> usize {
+    let mut ids: Vec<StrategyId> = plan
+        .dropped()
+        .iter()
+        .filter_map(|issue| match issue.subject {
+            Subject::Strategy(id) => Some(id),
+            Subject::Transport(_) => None,
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids.len()
+}
+
+/// Emits the events for a refused plan.
+fn emit_plan_issues<E: Write>(issues: &[Issue], sink: &mut EventSink<E>) {
+    for issue in issues {
+        match issue.kind {
+            IssueKind::Conflict => sink.emit(
+                LogLevel::Warn,
+                "coordination.conflict.detected",
+                &[("reason", issue.reason)],
+            ),
+            IssueKind::Unsupported | IssueKind::InvalidParameters => {
+                let strategy = match issue.subject {
+                    Subject::Strategy(id) => id.name(),
+                    Subject::Transport(_) => "transport",
+                };
+                sink.emit(
+                    LogLevel::Warn,
+                    "strategy.unsupported",
+                    &[("strategy", strategy), ("reason", issue.reason)],
+                );
+            }
+        }
+    }
 }
 
 /// Binds the listener, reports the bound address, and serves until shutdown.
 fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
     config: &Config,
+    plan: &ExecutionPlan,
     input: I,
     out: &mut O,
     sink: &mut EventSink<E>,
@@ -610,7 +847,7 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
         idle_timeout: Duration::from_secs(u64::from(s.idle_timeout_secs)),
     };
     let engine = OutboundEngine::new(
-        Arc::new(DirectOnly),
+        Arc::new(Coordinator::new(plan.clone())),
         Duration::from_millis(u64::from(config.outbound.connect_timeout_ms)),
     );
 
@@ -660,7 +897,14 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
         return ErrorCategory::Internal.exit_code();
     }
 
-    server.serve(&shutdown, |event| record(event, sink));
+    let summary = server.serve(&shutdown, |event| record(event, sink));
+    write_line(
+        out,
+        &format!(
+            "segmentation: {} connection(s), {} application write(s); no packet counts are estimated",
+            summary.segmented_connections, summary.segmented_writes
+        ),
+    );
     EXIT_SUCCESS
 }
 
@@ -710,6 +954,37 @@ fn record<E: Write>(event: Event, sink: &mut EventSink<E>) {
             "net.handshake.failed",
             &[("id", &id.to_string()), ("reason", reason.as_str())],
         ),
+        Event::ConnectionStarted { id, transport } => sink.emit(
+            LogLevel::Info,
+            "net.connection.started",
+            &[("id", &id.to_string()), ("transport", transport)],
+        ),
+        Event::StrategyApplied {
+            id,
+            strategy,
+            writes,
+        } => sink.emit(
+            LogLevel::Info,
+            "strategy.applied",
+            &[
+                ("id", &id.to_string()),
+                ("strategy", strategy.name()),
+                ("writes", &writes.to_string()),
+            ],
+        ),
+        Event::StrategySkipped {
+            id,
+            strategy,
+            reason,
+        } => sink.emit(
+            LogLevel::Info,
+            "strategy.skipped",
+            &[
+                ("id", &id.to_string()),
+                ("strategy", strategy.name()),
+                ("reason", reason.as_str()),
+            ],
+        ),
         Event::ConnectFailed { id, reason } => sink.emit(
             LogLevel::Info,
             "net.connect.failed",
@@ -717,7 +992,11 @@ fn record<E: Write>(event: Event, sink: &mut EventSink<E>) {
         ),
         Event::ConnectionClosed { id, summary } => sink.emit(
             LogLevel::Info,
-            "net.connection.closed",
+            if summary.end == EndReason::Error {
+                "net.connection.failed"
+            } else {
+                "net.connection.completed"
+            },
             &[
                 ("id", &id.to_string()),
                 ("bytes_up", &summary.bytes_up.to_string()),
@@ -732,6 +1011,11 @@ fn record<E: Write>(event: Event, sink: &mut EventSink<E>) {
             &[
                 ("accepted", &summary.accepted.to_string()),
                 ("rejected", &summary.rejected.to_string()),
+                ("completed", &summary.completed.to_string()),
+                ("failed", &summary.failed.to_string()),
+                ("peak_active", &summary.peak_active.to_string()),
+                ("segmented_connections", &summary.segmented_connections.to_string()),
+                ("segmented_writes", &summary.segmented_writes.to_string()),
             ],
         ),
     }
@@ -783,3 +1067,6 @@ fn diagnostics<O: Write, E: Write>(
     }
     exit
 }
+
+#[cfg(test)]
+mod privacy_tests;

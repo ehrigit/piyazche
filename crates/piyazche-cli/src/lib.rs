@@ -1,8 +1,9 @@
 //! Command-line interface for piyazche.
 //!
-//! Phase 2 scope: argument parsing, configuration validation, status and
-//! check reports, diagnostics, and `run`, which starts the local SOCKS5
-//! listener when it is enabled. See `docs/configuration.md` for details.
+//! Phase 3 scope: argument parsing, configuration validation, status and
+//! check reports (including the coordination plan), diagnostics, and `run`,
+//! which starts the local SOCKS5 listener when it is enabled. See
+//! `docs/configuration.md` for details.
 
 mod args;
 mod commands;

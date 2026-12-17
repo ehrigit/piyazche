@@ -245,7 +245,7 @@ fn run_serves_socks5_connect_and_exits_cleanly_when_stdin_closes() {
     let (exit, stderr) = running.wait();
     assert_eq!(exit, OK, "stderr: {stderr}");
     assert!(stderr.contains("net.stopped"), "{stderr}");
-    assert!(stderr.contains("net.connection.closed"), "{stderr}");
+    assert!(stderr.contains("net.connection.completed"), "{stderr}");
     assert!(stderr.contains("end=shutdown"), "{stderr}");
     // Logs identify connections by number only.
     assert!(
