@@ -160,3 +160,54 @@ distributed.
 2. Run the three required commands and record their exact output.
 3. Write and run the benchmark harness, then fill §2–§4 with measured values only.
 4. Repeat the concurrency and privacy suites and record the counts.
+
+---
+
+## Update (Phase 7): Termux verification results, as reported by the project owner
+
+The original sections above are unchanged. They record the sandbox state when Phase 6
+was written. The results below were supplied by the project owner after that, from a
+Termux session. The coding agent did not reproduce them, and it had no access to the
+device.
+
+Environment (owner-reported):
+
+- Platform: Android, aarch64, Termux, ordinary user space, no root.
+- `rustc` 1.100.1, `cargo` 1.100.1.
+- OpenSSL and OpenSSL3 were updated before the run.
+- The run was made without changes to the project source or tests.
+
+Build and lint (owner-reported):
+
+| Check | Result |
+|---|---|
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS |
+| `cargo build --workspace` | PASS |
+| `cargo build --workspace --target x86_64-unknown-linux-gnu` on Termux | Not claimed. Not executed. |
+
+CLI execution (owner-reported, on Android/aarch64 Termux):
+
+- `check`, `status`, and `run` with `config/example.toml` executed successfully.
+- This shows that these commands run in Termux user space. It does not show that every
+  networking feature works on every Android device.
+
+Crate tests (owner-reported): the majority of crate tests passed. Exactly three tests
+failed. The exact pass count was not provided, so it is not recorded here.
+
+1. `commands::privacy_tests::run_logs_stdout_and_report_never_expose_planted_values`
+   at `crates/piyazche-cli/src/commands/privacy_tests.rs:140:5`. The assertion expected an
+   unresolved hostname to fail. On the Termux run the result was `0`, which is success.
+2. `outbound::relay::tests::a_stalled_write_fails_by_idle_and_counts_exactly_what_the_peer_received`
+   at `crates/piyazche-net/src/outbound/relay.rs:491:28`. The test expected `TimedOut`
+   while writing 8 MiB to a loopback peer that did not read. The write returned `Ok(())`.
+3. `outbound::relay::tests::shutdown_interrupts_a_stalled_write_promptly`
+   at `crates/piyazche-net/src/outbound/relay.rs:529:28`. The test expected shutdown to
+   interrupt the stalled 8 MiB write. The write returned `Ok(())`.
+
+These three failures are open. They are not resolved, flaky, or platform-specific. Their
+root cause and the fix are analysed in `docs/reports/final-project-completion.md`, and
+no fix has been applied yet. The full Termux test suite is therefore **FAIL** (three
+failures) and is not a pass.
+
+Labels used: PASS and FAIL as above; NOT VERIFIED for the x86_64 build on Termux and for
+anything the agent did not run.

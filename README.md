@@ -91,9 +91,11 @@ Every future module defaults to `enabled = false`.
 - Tested: Linux x86_64 (`x86_64-unknown-linux-gnu`): build, the test suite, clippy,
   and a manual SOCKS5 check over IPv4 and IPv6 loopback.
 - Checked, not run: Linux aarch64 (`aarch64-unknown-linux-gnu`), type-check only.
-- **NOT VERIFIED:** Termux and Android. No device or Android target was built. See
-  [`docs/platforms.md`](docs/platforms.md) for prerequisites, expected limits, and what
-  is still needed.
+- Android via Termux (aarch64, no root), owner-reported: clippy and `cargo build
+  --workspace` PASS; `check`, `status`, and `run` executed. **The crate test suite is not
+  passing on Termux: three tests fail** and are under investigation. The agent did not
+  reproduce these results. See [`docs/platforms.md`](docs/platforms.md) and
+  [`docs/reports/final-project-completion.md`](docs/reports/final-project-completion.md).
 
 ## Quick start
 
@@ -120,12 +122,28 @@ and cross-platform readiness.
 - [`docs/diagnostics.md`](docs/diagnostics.md): logging, redaction, and report schema
 - [`docs/testing.md`](docs/testing.md): how to run tests and what they cover
 - [`docs/platforms.md`](docs/platforms.md): tested, checked, and NOT VERIFIED platforms
+- [`CHANGELOG.md`](CHANGELOG.md): changes, implemented and unsupported capabilities, and
+  known limitations
+- [`docs/reports/`](docs/reports/): Phase 6 verification and the final project report
 - [`ROADMAP.md`](ROADMAP.md): planning document. Its phase numbers differ from the
   delivered phases; see the alignment note at its top.
 - [`docs/adr/`](docs/adr/): architecture decisions. 0001, 0003, and 0005 are accepted.
   0002 is accepted for Phases 2 and 3 (`std::net` with threads, no async runtime).
   0005 records the Phase 3 strategy and coordination decisions, including why
   segmentation is application-level only. 0004 is proposed and not yet decided.
+
+### Install and remove
+
+There is no installer and no system service. Build from source with a Rust toolchain
+(see `rust-toolchain.toml`), then run the binary from `target/`:
+
+```sh
+cargo build --release
+./target/release/piyazche --help
+```
+
+To remove it, delete the repository directory and any configuration files you created.
+Nothing is written outside the directory you choose, and no root access is needed.
 
 ## Layout
 
