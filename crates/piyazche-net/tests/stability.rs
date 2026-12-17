@@ -871,8 +871,58 @@ fn shutdown_with_several_stalled_clients_finishes_within_the_handshake_bound() {
         elapsed < Duration::from_secs(5),
         "shutdown took {elapsed:?} with stalled clients"
     );
-    assert_eq!(summary.failed, 4);
+    // Handshakes cut short by shutdown are a clean end, not failures. Every
+    // stalled client is still accounted for exactly once.
+    assert_eq!(summary.failed, 0, "{summary:?}");
+    assert_eq!(summary.completed, 4, "{summary:?}");
     assert_ledger_balanced(&summary);
     assert_all_closed(&events);
     drop(stalled);
+}
+
+// ---------------------------------------------------------------------------
+// Client leaves after the destination is reached
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_client_that_leaves_after_connect_is_never_reported_as_a_destination_failure() {
+    // The destination is reachable. The client sends a valid CONNECT and then
+    // closes while the server is still busy. Depending on timing the server
+    // either writes the reply into a dead socket, or notices the close during
+    // relay. In both cases the destination was reached, so the result must not
+    // be `ConnectFailed`, and every connection must reach one terminal event.
+    let Some(echo) = Echo::start(IpAddr::V4(localhost())) else {
+        return;
+    };
+    let harness = Harness::start(4, Duration::from_secs(5), Duration::from_secs(30));
+    {
+        let mut client = connect(harness.addr);
+        greet(&mut client);
+        client
+            .write_all(&[5, 1, 0, 1, 127, 0, 0, 1])
+            .and_then(|()| client.write_all(&echo.port().to_be_bytes()))
+            .unwrap();
+        // Drop without reading the reply.
+    }
+    let events = collect_until(&harness, |e| {
+        matches!(
+            e,
+            Event::ConnectionClosed { .. }
+                | Event::ConnectFailed { .. }
+                | Event::HandshakeFailed { .. }
+        )
+    });
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::ConnectFailed { .. })),
+        "a destination that was reached must not be reported as a connect failure: {events:?}"
+    );
+    let (summary, rest) = harness.stop();
+    assert!(rest
+        .iter()
+        .all(|e| !matches!(e, Event::ConnectFailed { .. })));
+    assert_ledger_balanced(&summary);
+    assert_eq!(summary.accepted, 1);
+    assert_eq!(summary.completed + summary.failed, 1);
 }

@@ -203,6 +203,12 @@ impl Ledger {
         match event {
             Event::ConnectionOpened { .. } => s.accepted += 1,
             Event::ConnectionRejected { .. } => s.rejected += 1,
+            // Shutdown is an operator stop, not a failure, so a handshake cut
+            // short by shutdown counts with the clean ends below.
+            Event::HandshakeFailed {
+                reason: HandshakeFailure::Shutdown,
+                ..
+            } => s.completed += 1,
             Event::HandshakeFailed { .. }
             | Event::ConnectFailed { .. }
             | Event::HandlerPanicked { .. } => s.failed += 1,

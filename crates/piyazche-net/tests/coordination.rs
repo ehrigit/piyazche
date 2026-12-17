@@ -200,8 +200,11 @@ fn an_sni_and_segmentation_conflict_is_reported_in_the_plan() {
         Vec::new(),
     ))
     .unwrap();
-    assert!(plan.dropped().iter().any(|i| i.kind == IssueKind::Conflict
-        && i.subject == Subject::Strategy(StrategyId::Segmentation)));
+    // Segmentation runs, so it must not be listed as dropped by this conflict.
+    assert!(!plan
+        .dropped()
+        .iter()
+        .any(|i| i.subject == Subject::Strategy(StrategyId::Segmentation)));
     assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
 }
 

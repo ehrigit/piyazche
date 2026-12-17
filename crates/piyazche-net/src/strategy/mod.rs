@@ -6,6 +6,8 @@
 //! path. Only the coordinator decides whether a strategy runs, so a strategy is
 //! never started on its own.
 
+use piyazche_core::ModuleId;
+
 pub mod padding;
 pub mod segmentation;
 pub mod sni;
@@ -93,14 +95,16 @@ pub struct Descriptor {
 }
 
 /// The strategies this build knows about, with their real support status.
-pub const fn catalog() -> [Descriptor; 3] {
+///
+/// Support is not stored here. It comes from `piyazche-core`'s
+/// `ModuleId::is_implemented`, the single source of truth for what this build
+/// runs. The fixed reason text used for an unimplemented strategy stays here.
+pub fn catalog() -> [Descriptor; 3] {
     [
         Descriptor {
             id: StrategyId::Sni,
             requires: &[Capability::ClientHelloAccess, Capability::TlsLibraryHook],
-            support: Support::NotImplemented {
-                reason: sni::NOT_IMPLEMENTED,
-            },
+            support: support_of(ModuleId::Sni, sni::NOT_IMPLEMENTED),
         },
         Descriptor {
             id: StrategyId::Segmentation,
@@ -108,14 +112,68 @@ pub const fn catalog() -> [Descriptor; 3] {
                 Capability::ClientHelloAccess,
                 Capability::StreamWriteControl,
             ],
-            support: Support::Implemented,
+            support: support_of(ModuleId::Segmentation, ""),
         },
         Descriptor {
             id: StrategyId::Padding,
             requires: &[Capability::PaddingFramingHook],
-            support: Support::NotImplemented {
-                reason: padding::NOT_IMPLEMENTED,
-            },
+            support: support_of(ModuleId::Padding, padding::NOT_IMPLEMENTED),
         },
     ]
+}
+
+/// Maps the core implementation status of a module to a strategy support value.
+fn support_of(module: ModuleId, not_implemented_reason: &'static str) -> Support {
+    if module.is_implemented() {
+        Support::Implemented
+    } else {
+        Support::NotImplemented {
+            reason: not_implemented_reason,
+        }
+    }
+}
+
+#[cfg(test)]
+mod support_truth_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_support_is_derived_from_the_core_implementation_status() {
+        for descriptor in catalog() {
+            let module = match descriptor.id {
+                StrategyId::Sni => ModuleId::Sni,
+                StrategyId::Segmentation => ModuleId::Segmentation,
+                StrategyId::Padding => ModuleId::Padding,
+            };
+            let implemented = matches!(descriptor.support, Support::Implemented);
+            assert_eq!(
+                implemented,
+                module.is_implemented(),
+                "{} disagrees with piyazche-core",
+                descriptor.id.name()
+            );
+        }
+    }
+
+    #[test]
+    fn the_required_labels_hold_for_this_build() {
+        // Segmentation is the only strategy this build runs. SNI and padding are
+        // reported as not implemented, never as working.
+        let support = |id| {
+            catalog()
+                .into_iter()
+                .find(|d| d.id == id)
+                .map(|d| d.support)
+                .unwrap()
+        };
+        assert_eq!(support(StrategyId::Segmentation), Support::Implemented);
+        assert!(matches!(
+            support(StrategyId::Sni),
+            Support::NotImplemented { .. }
+        ));
+        assert!(matches!(
+            support(StrategyId::Padding),
+            Support::NotImplemented { .. }
+        ));
+    }
 }

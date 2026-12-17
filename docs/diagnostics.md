@@ -34,7 +34,7 @@ error described, so a broken file can still be reported.
   "selection": {"mode": "auto", "preferred": null, "fallback_enabled": true,
                 "unsupported_combination": "reject"},
   "endpoints_configured": 0,
-  "limitations": ["Phase 3 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.", "..."],
+  "limitations": ["This build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.", "..."],
   "events": {"dropped": 0, "items": []}
 }
 ```
@@ -98,7 +98,7 @@ Strategy and coordination events:
 | Event | When |
 |---|---|
 | `coordination.plan.created` | the plan was built: transport, policy, applied and dropped counts |
-| `coordination.conflict.detected` | two requested strategies cannot run together |
+| `coordination.conflict.detected` | a strategy was dropped because it cannot run together with another requested strategy. A conflict that involves only a strategy which still runs is not reported |
 | `strategy.enabled` | a requested strategy is part of the plan |
 | `strategy.applied` | a strategy ran on one connection, with its application write count |
 | `strategy.skipped` | a planned strategy did not run on one connection, with the reason |
@@ -113,6 +113,17 @@ connection that never reached a relay is not reported as a failed relay.
 `net.stopped` carries `accepted`, `rejected`, `completed`, `failed`, `peak_active`,
 `segmented_connections`, and `segmented_writes`. `peak_active` is the highest number
 of connections open at once. There is no live count after shutdown.
+
+Counter rules: `accepted = completed + failed` after shutdown. A connection cut
+short by shutdown is `completed`, whether it was in the handshake or in a relay.
+Shutdown is an operator stop, not a failure. `rejected` counts clients closed
+because `max_connections` was reached; they are not counted as accepted. A client
+that leaves after a destination was reached is a handshake failure, not a connect
+failure.
+
+Scope: `diagnostics` reports only the events of its own invocation. It does not read
+the events of a separate `run` process. Use the `run` log for a live or completed
+run.
 
 Connection and strategy events carry only a connection number, a fixed strategy or
 transport name, an error kind (for example `refused`, `timeout`, `resolve_failed`),

@@ -26,7 +26,10 @@ Items that are still open in this roadmap:
 - **The Phase 0 review gate is unresolved.** Its exit checklist is not complete, so
   the "do not start broad implementation" gate is open. Work has proceeded under the
   scope in `GOALS.md`; this gate has not been formally closed.
-- Roadmap Phase 5 (adaptive fallback) and later phases have not started.
+- Roadmap Phase 5 (adaptive fallback) and later phases have not started. The
+  integration, behavioral-consistency, and release-readiness work done after Phase 4
+  is a separate scope. It is not roadmap Phase 5, and it is recorded in
+  `docs/adr/0006-status-single-source-and-degrade-conflicts.md`.
 
 ## 0. Instructions to the coding AI agent
 

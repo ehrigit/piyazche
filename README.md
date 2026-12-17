@@ -42,6 +42,11 @@ against any real middlebox. Read the status table before relying on any feature.
   disconnects, resets, stalled peers, slow or incomplete SOCKS5 requests and
   ClientHellos, and handler panics are contained, and every connection releases its
   slot on every exit path.
+- Integration (Phase 5): configuration, planning, networking, limits, and shutdown
+  are verified together through the real `run` binary on loopback
+  (`crates/piyazche-cli/tests/combined.rs`). Implementation status has one source,
+  `piyazche-core`'s `ModuleId::is_implemented`. A reached destination is never reported
+  as a connect failure, and a shutdown is never counted as a failure.
 - Resource bounds (Phase 4): `inbound.socks5.max_connections` is enforced before any
   per-connection work. `diagnostics.max_events` bounds the retained event buffer,
   with drop-oldest eviction and a count. SOCKS5 fields, ClientHello inspection, and
@@ -59,9 +64,25 @@ against any real middlebox. Read the status table before relying on any feature.
 - Padding (`strategies.padding`): reported as not implemented. Direct TCP has no
   framing where padding is safe, so no bytes are added.
 - TCP packet-level fragmentation. Only application-level write splitting exists.
-- Signal handling (Ctrl-C, SIGTERM). Stop `run` by closing standard input (Ctrl-D).
+- Signal handling (SIGINT/Ctrl-C, SIGTERM): not implemented. Stop `run` by closing
+  standard input (Ctrl-D). Ctrl-C ends the process without draining connections.
   Deferred: it needs a dependency or `unsafe` code, which this project does not use.
+- Adaptive fallback. `[selection].fallback_enabled` is validated but unused; `status`
+  reports it as validated only.
 - SOCKS5 `BIND` and `UDP ASSOCIATE` (refused with reply `0x07`).
+
+Implementation status in this build:
+
+| Capability | Status |
+|---|---|
+| Local SOCKS5 inbound (CONNECT, loopback only) | Implemented |
+| Direct TCP outbound | Implemented |
+| Relay | Implemented |
+| TLS ClientHello segmentation (application-level write splitting) | Implemented |
+| SNI rewriting | NotImplemented |
+| Padding | NotImplemented |
+| WebTunnel and Snowflake transports | Unsupported (refused when enabled) |
+| Signal shutdown (SIGINT/SIGTERM) | NotImplemented |
 
 Every future module defaults to `enabled = false`.
 

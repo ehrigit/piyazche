@@ -32,28 +32,3 @@ pub use error::NetError;
 pub use event::{ConnectionSummary, EndReason, Event, HandshakeFailure, ServeSummary};
 pub use shutdown::Shutdown;
 pub use strategy::{SegmentationSettings, StrategyId};
-
-/// Implementation status of each networking component, for `status` and
-/// `diagnostics`. Stated plainly so that nothing reads as more than it is.
-pub const SUBSYSTEM_STATUS: &[(&str, &str)] = &[
-    (
-        "inbound.socks5",
-        "implemented: RFC 1928 CONNECT over IPv4, IPv6, and domain names; no authentication; loopback only",
-    ),
-    (
-        "outbound",
-        "implemented: direct TCP only; no other transport exists in this build",
-    ),
-    (
-        "coordination",
-        "implemented: validates enabled modules once; refuses enabled transports; segmentation runs; SNI and padding are reported as not implemented",
-    ),
-    (
-        "strategy.segmentation",
-        "implemented: application-level write splitting of the ClientHello; not TCP packet segmentation",
-    ),
-    (
-        "health",
-        "local listener bind check only; no endpoint probing or path selection",
-    ),
-];

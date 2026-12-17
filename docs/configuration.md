@@ -46,7 +46,7 @@ is started, and nothing is silently ignored.
 | `paths` | validated only (reserved) |
 | `transports.webtunnel`, `transports.snowflake` | validated only; enabling them makes `run` and `check` exit 4 |
 | `strategies.segmentation` | implemented: application-level ClientHello write splitting |
-| `strategies.sni`, `strategies.padding` | validated; enabling them is reported as not implemented (exit 4 under `reject`, dropped under `degrade`) |
+| `strategies.sni`, `strategies.padding` | validated; enabling them is reported as not implemented (exit 4 under `reject`; under `degrade` the strategy is dropped and listed as `strategy.unsupported`, and the other strategies still run) |
 
 ## Rules for every file
 
@@ -156,6 +156,10 @@ check, or diagnostics output.
 | `preferred` | string | unset | an endpoint `id`, or an enabled transport name |
 | `fallback_enabled` | boolean | `true` | |
 | `unsupported_combination` | string | `"reject"` | `reject`, `degrade` |
+
+`fallback_enabled` is validated and has no effect in this build. No fallback runs,
+and `status` says so. `fallback_enabled = true` does not turn on any alternative
+path.
 
 Intended semantics, for a later phase:
 
@@ -303,7 +307,8 @@ Point an application's SOCKS5 setting at `127.0.0.1:1080`, or `[::1]:1080` if
 - **Graceful:** close standard input. In a terminal, press Ctrl-D. The listener
   stops accepting, open relays and handshakes end (tested with stalled clients), all
   connection threads are joined, and `run` exits 0.
-- **Ctrl-C, SIGTERM, SIGKILL:** the process ends immediately. Open connections are
+- **Signals (SIGINT/Ctrl-C, SIGTERM, SIGKILL):** SIGINT/Ctrl-C and SIGTERM are not
+  handled by this build. They end the process immediately, and open connections are
   closed by the operating system without draining. Signal handling is not
   implemented, because catching signals safely needs a dependency or unsafe code.
 

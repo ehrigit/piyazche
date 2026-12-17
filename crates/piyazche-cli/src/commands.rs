@@ -36,7 +36,7 @@ const DEFAULT_EVENT_CAPACITY: usize = 256;
 
 /// Limitations that every report and status output states explicitly.
 pub(crate) const LIMITATIONS: &[&str] = &[
-    "Phase 3 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
+    "This build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
     "Direct TCP is not circumvention. Path selection and health probing are not implemented.",
     "WebTunnel and Snowflake transports are not implemented; enabling them is refused, never simulated.",
     "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
@@ -214,7 +214,7 @@ fn coordination_settings(config: &Config) -> Result<CoordinationSettings, Vec<Is
 /// Human-readable lines describing the coordination result: the transport,
 /// each strategy's state, and every unsupported feature. Used by `status` and
 /// `check` so the two never disagree.
-fn coordination_lines(plan: &Result<ExecutionPlan, Vec<Issue>>, config: &Config) -> Vec<String> {
+fn coordination_lines(plan: &Result<ExecutionPlan, Vec<Issue>>) -> Vec<String> {
     let mut lines = Vec::new();
     match plan {
         Ok(plan) => {
@@ -228,13 +228,7 @@ fn coordination_lines(plan: &Result<ExecutionPlan, Vec<Issue>>, config: &Config)
                 let state = match plan.state_of(id) {
                     StrategyState::Applied => "applied".to_string(),
                     StrategyState::Dropped(issue) => format!("dropped ({})", issue.reason),
-                    StrategyState::NotRequested => {
-                        if module_enabled_for(config, id) {
-                            "requested".to_string()
-                        } else {
-                            "disabled".to_string()
-                        }
-                    }
+                    StrategyState::NotRequested => "disabled".to_string(),
                 };
                 lines.push(format!("strategy {}: {state}", id.name()));
             }
@@ -247,14 +241,6 @@ fn coordination_lines(plan: &Result<ExecutionPlan, Vec<Issue>>, config: &Config)
         }
     }
     lines
-}
-
-fn module_enabled_for(config: &Config, id: StrategyId) -> bool {
-    match id {
-        StrategyId::Sni => config.strategies.sni.enabled,
-        StrategyId::Segmentation => config.strategies.segmentation.enabled,
-        StrategyId::Padding => config.strategies.padding.enabled,
-    }
 }
 
 /// Text describing one planning problem, for output.
@@ -330,7 +316,10 @@ fn apply_loaded_config<E: Write>(loaded: &Loaded, sink: &mut EventSink<E>) {
             sink.emit(
                 LogLevel::Debug,
                 "config.loaded",
-                &[("source", &loaded.source), ("config_version", "1")],
+                &[
+                    ("source", &loaded.source),
+                    ("config_version", &config.config_version.to_string()),
+                ],
             );
         }
         Err(error) => {
@@ -448,7 +437,7 @@ fn status<O: Write, E: Write>(
             write_line(
                 out,
                 &format!(
-                    "selection: mode={} fallback={} unsupported_combination={}",
+                    "selection: mode={} fallback={} unsupported_combination={} (selection is validated only; no fallback runs in this build)",
                     selection.mode,
                     if selection.fallback_enabled {
                         "enabled"
@@ -473,7 +462,7 @@ fn status<O: Write, E: Write>(
                 );
             }
             let plan = build_plan(config);
-            for line in coordination_lines(&plan, config) {
+            for line in coordination_lines(&plan) {
                 write_line(out, &line);
             }
             write_line(out, &inbound_summary_text(config));
@@ -632,16 +621,32 @@ fn check<O: Write, E: Write>(
         None
     };
 
-    let (exit, result_key, result) = if !blocked.is_empty() {
-        (
-            ErrorCategory::NotImplemented.exit_code(),
-            "not_implemented",
-            format!(
+    // A degraded plan is still a success, but the result says what was dropped.
+    let dropped_note = match &plan {
+        Ok(plan) => match dropped_strategy_count(plan) {
+            0 => String::new(),
+            n => format!("; {n} strategy(ies) dropped under the degrade policy"),
+        },
+        Err(_) => String::new(),
+    };
+    let (exit, result_key, result) = if let Err(issues) = &plan {
+        let category = refusal_category(issues);
+        let key = match category {
+            ErrorCategory::Config => "invalid_configuration",
+            _ => "not_implemented",
+        };
+        let detail = match category {
+            ErrorCategory::Config => format!(
+                "invalid configuration; the coordinator refused the plan: {}",
+                blocked.join(", ")
+            ),
+            _ => format!(
                 "not implemented ({} enabled module(s) cannot run in this build: {})",
                 blocked.len(),
                 blocked.join(", ")
             ),
-        )
+        };
+        (category.exit_code(), key, detail)
     } else {
         match &listener {
             Some(ListenerCheck::BindFailed { addr, kind }) => (
@@ -653,13 +658,13 @@ fn check<O: Write, E: Write>(
                 EXIT_SUCCESS,
                 "ok",
                 format!(
-                    "ok (configuration valid; listener {addr} can bind; no connections were made)"
+                    "ok (configuration valid; listener {addr} can bind; no connections were made{dropped_note})"
                 ),
             ),
             None => (
                 EXIT_SUCCESS,
                 "ok",
-                "ok (configuration valid; no runtime checks were performed)".to_string(),
+                format!("ok (configuration valid; no runtime checks were performed{dropped_note})"),
             ),
         }
     };
@@ -681,7 +686,7 @@ fn check<O: Write, E: Write>(
                     &format!("module {}: {}", module.config_path, module.state),
                 );
             }
-            for line in coordination_lines(&plan, config) {
+            for line in coordination_lines(&plan) {
                 write_line(out, &line);
             }
             write_line(out, &format!("inbound.socks5 listener: {listener_text}"));
@@ -711,7 +716,7 @@ fn check<O: Write, E: Write>(
         }
     }
 
-    if !blocked.is_empty() {
+    if result_key == "not_implemented" {
         sink.emit(
             LogLevel::Warn,
             "command.not_implemented",
@@ -748,7 +753,7 @@ fn run<I: Read + Send + 'static, O: Write, E: Write>(
                 sink.writer(),
                 "run: nothing was started (coordination refused the plan)",
             );
-            return ErrorCategory::NotImplemented.exit_code();
+            return refusal_category(&issues).exit_code();
         }
     };
 
@@ -786,21 +791,24 @@ fn emit_plan<E: Write>(plan: &ExecutionPlan, sink: &mut EventSink<E>) {
                 "strategy.enabled",
                 &[("strategy", id.name())],
             ),
-            StrategyState::Dropped(issue) => sink.emit(
-                LogLevel::Warn,
-                "strategy.unsupported",
-                &[("strategy", id.name()), ("reason", issue.reason)],
-            ),
+            StrategyState::Dropped(issue) => {
+                sink.emit(
+                    LogLevel::Warn,
+                    "strategy.unsupported",
+                    &[("strategy", id.name()), ("reason", issue.reason)],
+                );
+                // Only a strategy that was dropped because of a conflict gets a
+                // conflict event. A conflict that is listed for context against
+                // an unsupported strategy is not a cause of anything.
+                if issue.kind == IssueKind::Conflict {
+                    sink.emit(
+                        LogLevel::Warn,
+                        "coordination.conflict.detected",
+                        &[("reason", issue.reason)],
+                    );
+                }
+            }
             StrategyState::NotRequested => {}
-        }
-    }
-    for issue in plan.dropped() {
-        if issue.kind == IssueKind::Conflict {
-            sink.emit(
-                LogLevel::Warn,
-                "coordination.conflict.detected",
-                &[("reason", issue.reason)],
-            );
         }
     }
 }
@@ -819,6 +827,19 @@ fn dropped_strategy_count(plan: &ExecutionPlan) -> usize {
     ids.sort();
     ids.dedup();
     ids.len()
+}
+
+/// The exit category for a refused plan. Invalid parameters are a configuration
+/// problem. Anything else is a feature this build cannot run.
+fn refusal_category(issues: &[Issue]) -> ErrorCategory {
+    if issues
+        .iter()
+        .any(|issue| issue.kind == IssueKind::InvalidParameters)
+    {
+        ErrorCategory::Config
+    } else {
+        ErrorCategory::NotImplemented
+    }
 }
 
 /// Emits the events for a refused plan.

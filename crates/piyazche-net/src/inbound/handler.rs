@@ -3,6 +3,7 @@
 //! The handler reports only through events, and never writes logs itself.
 //! Every path ends with exactly one terminal event for the connection.
 
+use std::fmt;
 use std::io::{self, Read};
 use std::net::TcpStream;
 use std::sync::mpsc::Sender;
@@ -28,6 +29,22 @@ pub(crate) struct Context {
     pub(crate) shutdown: Shutdown,
 }
 
+/// The error a handshake read returns when shutdown was requested.
+///
+/// It is matched by type, not by I/O error kind. An operating-system error with
+/// the same kind (for example a peer abort) must never be mistaken for an
+/// operator shutdown.
+#[derive(Debug)]
+struct ShutdownRequested;
+
+impl fmt::Display for ShutdownRequested {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("shutdown requested")
+    }
+}
+
+impl std::error::Error for ShutdownRequested {}
+
 /// Reads from a socket until a deadline, polling for shutdown.
 struct Deadline<'a> {
     stream: &'a TcpStream,
@@ -39,10 +56,7 @@ impl Read for Deadline<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
             if self.shutdown.is_requested() {
-                return Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
-                    "shutdown requested",
-                ));
+                return Err(io::Error::other(ShutdownRequested));
             }
             let now = Instant::now();
             if now >= self.deadline {
@@ -109,24 +123,24 @@ pub(crate) fn handle(client: TcpStream, id: u64, context: &Context, events: &Sen
         }
     };
 
-    let _ = events.send(Event::ConnectionStarted {
-        id,
-        transport: connected.plan.transport.name(),
-    });
-
     let bound = connected
         .stream
         .local_addr()
         .unwrap_or_else(|_| socks5::unspecified_address());
+    // The success reply completes the handshake. If the client has already gone,
+    // the destination was reached but no relay starts. That is a handshake
+    // failure, and it is reported as one, not as a destination failure.
     if socks5::write_reply(&mut &client, Reply::Succeeded, bound).is_err() {
-        // No relay was started, so this is not a relay error. The client went
-        // away before the connection could be used.
-        let _ = events.send(Event::ConnectFailed {
+        let _ = events.send(Event::HandshakeFailed {
             id,
-            reason: ConnectFailure::Failed,
+            reason: HandshakeFailure::IoError,
         });
         return;
     }
+    let _ = events.send(Event::ConnectionStarted {
+        id,
+        transport: connected.plan.transport.name(),
+    });
 
     // The first-flight step waits no longer than the handshake allows.
     let first_flight = connected.plan.first_flight.map(|settings| FirstFlightSpec {
@@ -220,11 +234,17 @@ fn classify(error: &ProtocolError, reply_for_malformed: Option<Reply>) -> Handsh
             reply: reply_for_malformed,
         },
         ProtocolError::Io(io_error) => {
-            let reason = match io_error.kind() {
-                io::ErrorKind::UnexpectedEof => HandshakeFailure::Truncated,
-                io::ErrorKind::TimedOut => HandshakeFailure::Timeout,
-                io::ErrorKind::ConnectionAborted => HandshakeFailure::Shutdown,
-                _ => HandshakeFailure::IoError,
+            let is_shutdown = io_error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<ShutdownRequested>());
+            let reason = if is_shutdown {
+                HandshakeFailure::Shutdown
+            } else {
+                match io_error.kind() {
+                    io::ErrorKind::UnexpectedEof => HandshakeFailure::Truncated,
+                    io::ErrorKind::TimedOut => HandshakeFailure::Timeout,
+                    _ => HandshakeFailure::IoError,
+                }
             };
             HandshakeError {
                 reason,
@@ -244,5 +264,52 @@ fn reply_for_connect_failure(reason: &ConnectFailure) -> Reply {
         | ConnectFailure::ResolutionFailed => Reply::HostUnreachable,
         ConnectFailure::Coordination(_) => Reply::NotAllowed,
         ConnectFailure::Failed | ConnectFailure::ResolverBusy => Reply::GeneralFailure,
+    }
+}
+
+#[cfg(test)]
+mod shutdown_classification_tests {
+    use super::*;
+
+    fn io_protocol(kind: io::ErrorKind) -> ProtocolError {
+        ProtocolError::Io(io::Error::new(kind, "test"))
+    }
+
+    #[test]
+    fn a_requested_shutdown_is_classified_as_shutdown() {
+        let shutdown = Shutdown::new();
+        shutdown.request();
+        let client = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = client.local_addr().unwrap();
+        let stream = TcpStream::connect(addr).unwrap();
+        let mut reader = Deadline {
+            stream: &stream,
+            deadline: Instant::now() + Duration::from_secs(5),
+            shutdown: &shutdown,
+        };
+        let mut byte = [0u8; 1];
+        let error = reader.read(&mut byte).expect_err("read must stop");
+        let classified = classify(&ProtocolError::Io(error), None);
+        assert_eq!(classified.reason, HandshakeFailure::Shutdown);
+    }
+
+    #[test]
+    fn an_operating_system_connection_abort_is_not_shutdown() {
+        // The same error kind that the old code used for shutdown. A peer abort
+        // must be an I/O error, not an operator stop.
+        let classified = classify(&io_protocol(io::ErrorKind::ConnectionAborted), None);
+        assert_eq!(classified.reason, HandshakeFailure::IoError);
+    }
+
+    #[test]
+    fn a_plain_unexpected_eof_is_truncated_and_timeouts_stay_timeouts() {
+        assert_eq!(
+            classify(&io_protocol(io::ErrorKind::UnexpectedEof), None).reason,
+            HandshakeFailure::Truncated
+        );
+        assert_eq!(
+            classify(&io_protocol(io::ErrorKind::TimedOut), None).reason,
+            HandshakeFailure::Timeout
+        );
     }
 }

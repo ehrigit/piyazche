@@ -95,10 +95,11 @@ pub struct ServeSummary {
     /// Connections closed immediately because the limit was reached.
     pub rejected: u64,
     /// Accepted connections that ended cleanly: completed relays, including
-    /// idle timeout and shutdown.
+    /// idle timeout and shutdown, and handshakes cut short by shutdown.
     pub completed: u64,
-    /// Accepted connections that failed: handshake, connect, a relay socket
-    /// error, or an internal panic. After `serve` returns, every accepted
+    /// Accepted connections that failed: a handshake the client did not finish
+    /// (other than by shutdown), a connect refused by coordination or the
+    /// network, a relay socket error, or an internal panic. After `serve` returns, every accepted
     /// connection is counted exactly once, so `accepted == completed + failed`.
     pub failed: u64,
     /// Most connections open at the same time during the run.
@@ -118,7 +119,9 @@ pub enum Event {
     ConnectionOpened { id: u64 },
     /// A client connection was closed because `max_connections` was reached.
     ConnectionRejected { id: u64 },
-    /// The client never completed a valid handshake.
+    /// The client never completed the handshake, including the success reply.
+    /// A handshake cut short by shutdown is reported with reason `Shutdown`, and
+    /// counted as a clean end, not a failure.
     HandshakeFailed { id: u64, reason: HandshakeFailure },
     /// The destination was reached under this transport and relaying begins.
     ConnectionStarted { id: u64, transport: &'static str },

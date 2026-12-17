@@ -51,6 +51,11 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | Privacy of error and stress paths: planted hosts, addresses, and payload absent from events and summary under concurrent failures; planted secret and destination absent from retained events, serialized output, and writer output after sustained eviction | `piyazche-net/tests/privacy.rs`, `piyazche-cli/src/commands/privacy_tests.rs` | integration, unit |
 | `max_connections` at the binary: a client beyond the limit is rejected; `run` exits cleanly with an open relay when stdin closes | `piyazche-cli/tests/resources.rs` | end-to-end |
 | `max_events` is enforced under 50 emitted events; an invalid configuration keeps the default capacity | `piyazche-cli/src/commands/resource_tests.rs` | unit |
+| Combined, through the real `run` binary on loopback: a segmented SOCKS5 connection with byte-exact delivery and real write counts; a refused destination classified as a connect failure, not a completion; a coordinator refusal that opens no outbound socket and binds no listener; a connection-limit rejection that leaks no slot and keeps exact counters; concurrent relays and stalled handshakes during stdin shutdown with no deadlock and `accepted = completed + failed`; planted hostname, payload, and destination absent from logs across success, failure, rejection, and timeout | `piyazche-cli/tests/combined.rs` | end-to-end |
+| Shutdown is classified by type, not I/O kind: a requested shutdown is `Shutdown`, a peer `ConnectionAborted` is an I/O error, and timeouts and truncation keep their meaning | `piyazche-net/src/inbound/handler.rs` | unit |
+| A client that leaves after the destination is reached is never a connect failure | `piyazche-net/tests/stability.rs` | integration |
+| Catalog support is derived from core's `ModuleId::is_implemented`, and the required labels hold for this build | `piyazche-net/src/strategy/mod.rs` | unit |
+| Under `degrade`, a conflict with an unsupported strategy does not drop a running strategy | `piyazche-net/src/coordination/plan.rs`, `piyazche-net/tests/coordination.rs`, `piyazche-cli/tests/strategy_run.rs` | unit, integration, end-to-end |
 
 The end-to-end tests run the compiled `piyazche` binary. The "no process starts"
 test uses a fake executable in a temporary directory: if the binary ran it, a marker
@@ -84,7 +89,10 @@ file would appear, and the test fails.
 - Health probing, path selection, and transports: not implemented (later phases).
 - SNI and padding runtime behaviour: not implemented, so only the refusal and drop
   paths are tested.
-- Signal-based shutdown (Ctrl-C, SIGTERM): not implemented; only stdin-close shutdown is tested.
+- Signal-based shutdown (SIGINT/Ctrl-C, SIGTERM): not implemented; only stdin-close
+  shutdown is tested.
+- `rustfmt --check` and the CI workflow: not run by the Phase 5 work. The repository's
+  CI is not verified in this environment.
 - Real SOCKS5 clients (curl, browsers): not tested. The protocol tests use a
   hand-written client.
 - Real middleboxes and DPI: segmentation has never been measured against one. No test

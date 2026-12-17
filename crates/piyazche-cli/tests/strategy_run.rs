@@ -342,7 +342,10 @@ fn sni_under_degrade_is_reported_dropped_and_segmentation_still_runs_exactly() {
     let (code, out, err) = running.shutdown();
     assert_eq!(code, OK, "{err}");
     assert!(err.contains("strategy.unsupported strategy=sni"), "{err}");
-    assert!(err.contains("coordination.conflict.detected"), "{err}");
+    // SNI's conflict with segmentation does not drop segmentation, so no conflict
+    // was detected for a strategy that runs.
+    assert!(!err.contains("coordination.conflict.detected"), "{err}");
+    assert!(err.contains("dropped=1"), "{err}");
     assert!(
         err.contains("strategy.applied id=1 strategy=segmentation"),
         "{err}"

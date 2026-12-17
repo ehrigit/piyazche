@@ -343,7 +343,9 @@ fn requested_in_order(requests: &[StrategyRequest]) -> Vec<StrategyRequest> {
 
 /// Conflicts that involve a strategy which was dropped as unsupported. They are
 /// reported for context only: the unsupported strategy cannot run, so nothing
-/// else is dropped for these. Pairs already reported above are not repeated.
+/// else is dropped for these. A conflict is listed only against a strategy that
+/// is itself dropped. Listing it against a strategy that still runs would show a
+/// running strategy as dropped. Pairs already reported above are not repeated.
 fn conflicts_involving_unsupported(
     requested: &[StrategyId],
     remaining: &[StrategyId],
@@ -354,7 +356,7 @@ fn conflicts_involving_unsupported(
         .filter(|(earlier, later, _)| {
             let both_requested = requested.contains(earlier) && requested.contains(later);
             let one_dropped = !remaining.contains(earlier) || !remaining.contains(later);
-            both_requested && one_dropped
+            both_requested && one_dropped && !remaining.contains(later)
         })
         .map(|&(_, later, reason)| Issue {
             subject: Subject::Strategy(later),
@@ -582,24 +584,34 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_strategy_still_shows_its_conflict_without_dropping_anything_else() {
+    fn an_unsupported_strategy_does_not_list_a_running_strategy_as_dropped() {
         // SNI is unsupported in the real catalog. Its conflict with segmentation
-        // is reported for context, but it must not drop segmentation, because
-        // SNI never runs. The unsupported reason is the one shown for SNI.
+        // must not drop segmentation, because SNI never runs. Segmentation keeps
+        // running, so it must not appear in `dropped()` at all, and the only
+        // drop reported is SNI's unsupported reason.
         let plan = ExecutionPlan::build(&settings(
             vec![StrategyRequest::Sni, seg()],
             UnsupportedPolicy::Degrade,
         ))
         .unwrap();
         assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
+        assert_eq!(
+            plan.dropped().len(),
+            1,
+            "only SNI is dropped: {:?}",
+            plan.dropped()
+        );
         assert!(plan
             .dropped()
             .iter()
             .any(|i| i.subject == Subject::Strategy(StrategyId::Sni)
                 && i.kind == IssueKind::Unsupported));
         assert!(
-            plan.dropped().iter().any(|i| i.kind == IssueKind::Conflict),
-            "the conflict must still be reported"
+            !plan
+                .dropped()
+                .iter()
+                .any(|i| i.subject == Subject::Strategy(StrategyId::Segmentation)),
+            "a running strategy must not be listed as dropped"
         );
         match plan.state_of(StrategyId::Sni) {
             StrategyState::Dropped(issue) => assert_eq!(issue.kind, IssueKind::Unsupported),
