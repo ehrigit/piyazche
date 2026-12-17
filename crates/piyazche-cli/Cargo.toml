@@ -1,0 +1,19 @@
+[package]
+name = "piyazche-cli"
+description = "Command-line interface for piyazche"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "piyazche"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+piyazche-core = { path = "../piyazche-core" }
+piyazche-config = { path = "../piyazche-config" }
+piyazche-diagnostics = { path = "../piyazche-diagnostics" }
+piyazche-net = { path = "../piyazche-net" }

@@ -1,0 +1,106 @@
+# piyazche example configuration (schema version 1)
+#
+# Copy this file, edit the values, and check it with:
+#     piyazche config validate --config <path>
+#
+# Everything below is safe to commit: it contains no credentials and only
+# documentation-range addresses (RFC 5737). Real bridge lines, tokens, and
+# private keys must never be placed in a checked-in file. See docs/configuration.md.
+#
+# `[inbound.socks5]` starts a local SOCKS5 listener on loopback when enabled, and
+# connects directly over TCP. `[strategies.segmentation]` splits the TLS
+# ClientHello into application-level writes (not TCP packets) when enabled.
+# SNI and padding are reported as not implemented. Sections marked "reserved"
+# are checked and stored for later phases and have no effect yet.
+
+config_version = 1
+
+[logging]
+# error | warn | info | debug | trace
+level = "info"
+# text | json
+format = "text"
+
+# Local SOCKS5 listener. Applications that speak SOCKS5 connect here.
+# Loopback only: public addresses are refused because there is no authentication.
+[inbound.socks5]
+enabled = false                # true starts the listener in `run`; false starts nothing
+listen_addr = "127.0.0.1"      # loopback IP literal: 127.0.0.0/8 or ::1
+port = 1080                    # 1..=65535
+max_connections = 64           # 1..=1024 simultaneous clients
+handshake_timeout_ms = 10000   # 100..=60000 for greeting and request
+idle_timeout_secs = 300        # 10..=3600 without traffic before a relay closes
+
+# Outbound connections are direct TCP in this phase.
+[outbound]
+connect_timeout_ms = 10000     # 100..=60000 for name lookup and connect together
+
+[health]                       # reserved for the Phase 2 health engine
+connect_timeout_ms = 3000      # 100..=60000; must be below probe_interval_secs * 1000
+probe_interval_secs = 30       # 5..=3600
+max_concurrent_probes = 8      # 1..=32
+failure_threshold = 3          # 1..=100
+cooldown_secs = 30             # 0..=3600
+
+[paths]                        # reserved
+# state_dir = "/absolute/path/to/state"   # must be absolute when set
+
+# Directly configured destinations. Not used by the Phase 2 direct engine;
+# probing and selecting among them arrives later.
+[[endpoints]]
+id = "example-direct"          # 1-64 ASCII letters, digits, '-' or '_'; "webtunnel" and "snowflake" are reserved
+host = "192.0.2.10"            # host name or IP literal; never printed by diagnostics
+port = 443                     # 1..=65535
+tls = true                     # default true
+
+[selection]                    # reserved for the Phase 2 selector
+# auto   : choose among eligible paths by health (default)
+# manual : use only `preferred`; requires fallback_enabled = false
+# prefer : try `preferred` first, then other eligible paths
+mode = "auto"
+# preferred = "example-direct" # only with manual or prefer; an endpoint id, or an enabled transport
+fallback_enabled = true
+# reject  : refuse a combination that cannot be honoured (default)
+# degrade : continue with a reduced plan that is reported
+unsupported_combination = "reject"
+
+# Transports are independent and disabled by default. Enabling one is
+# validated, but no transport is implemented in Phase 1, so it is reported
+# as "enabled, not implemented" and never started.
+[transports.webtunnel]
+enabled = false
+# executable = "/absolute/path/to/transport/executable"   # required when enabled = true
+
+[transports.snowflake]
+enabled = false
+# executable = "/absolute/path/to/transport/executable"   # required when enabled = true
+
+# Traffic-handling strategies are independent and disabled by default.
+# Experimental strategies stay off unless you enable them.
+#
+# `unsupported_combination` in [selection] decides what happens when an enabled
+# strategy cannot run: "reject" refuses to start, "degrade" starts without it
+# and reports which strategy was dropped. Enabled transports are always refused.
+
+# Not implemented in this build. Enabling it is refused under "reject" and
+# reported as dropped under "degrade". Nothing is rewritten.
+[strategies.sni]
+enabled = false
+
+# Application-level write splitting of the first TLS ClientHello record.
+# Bytes are never changed or reordered. This is not TCP segmentation: the OS may
+# still coalesce writes, so no packet boundary is promised.
+[strategies.segmentation]
+enabled = false
+fragment_size = 32             # 1..=1024 bytes per application write
+fragment_delay_ms = 10         # 0..=250 ms between consecutive writes
+
+# Not implemented for direct TCP. Padding would corrupt an ordinary byte stream.
+[strategies.padding]
+enabled = false
+max_padding_bytes = 1024       # 0..=65536
+max_overhead_percent = 10      # 0..=100; enabled padding needs non-zero budgets
+
+[diagnostics]
+max_events = 256               # 1..=10000 events kept in memory for reports
+upload = "never"               # the only accepted value: diagnostics are never uploaded
