@@ -1,0 +1,76 @@
+# piyazche example configuration (schema version 1)
+#
+# Copy this file, edit the values, and check it with:
+#     piyazche config validate --config <path>
+#
+# Everything below is safe to commit: it contains no credentials and only
+# documentation-range addresses (RFC 5737). Real bridge lines, tokens, and
+# private keys must never be placed in a checked-in file. See docs/configuration.md.
+#
+# Phase 1 validates these settings but does not act on most of them.
+# Sections marked "reserved" are checked and stored for later phases.
+
+config_version = 1
+
+[logging]
+# error | warn | info | debug | trace
+level = "info"
+# text | json
+format = "text"
+
+[health]                       # reserved for the Phase 2 health engine
+connect_timeout_ms = 3000      # 100..=60000; must be below probe_interval_secs * 1000
+probe_interval_secs = 30       # 5..=3600
+max_concurrent_probes = 8      # 1..=32
+failure_threshold = 3          # 1..=100
+cooldown_secs = 30             # 0..=3600
+
+[paths]                        # reserved
+# state_dir = "/absolute/path/to/state"   # must be absolute when set
+
+# Directly configured destinations. Probing them arrives in Phase 2.
+[[endpoints]]
+id = "example-direct"          # 1-64 ASCII letters, digits, '-' or '_'; "webtunnel" and "snowflake" are reserved
+host = "192.0.2.10"            # host name or IP literal; never printed by diagnostics
+port = 443                     # 1..=65535
+tls = true                     # default true
+
+[selection]                    # reserved for the Phase 2 selector
+# auto   : choose among eligible paths by health (default)
+# manual : use only `preferred`; requires fallback_enabled = false
+# prefer : try `preferred` first, then other eligible paths
+mode = "auto"
+# preferred = "example-direct" # only with manual or prefer; an endpoint id, or an enabled transport
+fallback_enabled = true
+# reject  : refuse a combination that cannot be honoured (default)
+# degrade : continue with a reduced plan that is reported
+unsupported_combination = "reject"
+
+# Transports are independent and disabled by default. Enabling one is
+# validated, but no transport is implemented in Phase 1, so it is reported
+# as "enabled, not implemented" and never started.
+[transports.webtunnel]
+enabled = false
+# executable = "/absolute/path/to/transport/executable"   # required when enabled = true
+
+[transports.snowflake]
+enabled = false
+# executable = "/absolute/path/to/transport/executable"   # required when enabled = true
+
+# Traffic-handling strategies are independent and disabled by default.
+[strategies.sni]
+enabled = false
+
+[strategies.segmentation]
+enabled = false
+min_chunk_bytes = 16           # 1..=16384; must not exceed max_chunk_bytes
+max_chunk_bytes = 512          # 1..=16384
+
+[strategies.padding]
+enabled = false
+max_padding_bytes = 1024       # 0..=65536
+max_overhead_percent = 10      # 0..=100; enabled padding needs non-zero budgets
+
+[diagnostics]
+max_events = 256               # 1..=10000 events kept in memory for reports
+upload = "never"               # the only accepted value: diagnostics are never uploaded

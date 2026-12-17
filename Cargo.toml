@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/piyazche-core",
+    "crates/piyazche-config",
+    "crates/piyazche-diagnostics",
+    "crates/piyazche-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+# No license is declared: the project owner has not chosen one yet.
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,12 @@
+[package]
+name = "piyazche-diagnostics"
+description = "Structured events, redaction, and sanitized diagnostic reports for piyazche"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+piyazche-core = { path = "../piyazche-core" }

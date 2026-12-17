@@ -1,0 +1,11 @@
+[package]
+name = "piyazche-core"
+description = "Shared, dependency-free domain types for piyazche"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
