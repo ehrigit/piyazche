@@ -11,10 +11,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use common::*;
+use piyazche_net::coordination::StrategyRequest;
 use piyazche_net::coordination::{
     CoordinationSettings, ExecutionPlan, IssueKind, Subject, UnsupportedPolicy,
 };
-use piyazche_net::coordination::StrategyRequest;
 use piyazche_net::strategy::segmentation::SegmentationSettings;
 use piyazche_net::{Event, StrategyId};
 
@@ -243,7 +243,10 @@ fn segmentation_delay_is_applied_between_writes() {
         elapsed >= Duration::from_millis(80),
         "expected pauses between writes, got {elapsed:?}"
     );
-    assert_eq!(segmented_events(&events), vec![u32::try_from(writes).unwrap()]);
+    assert_eq!(
+        segmented_events(&events),
+        vec![u32::try_from(writes).unwrap()]
+    );
 }
 
 #[test]
@@ -271,6 +274,14 @@ fn relay_byte_totals_count_skipped_first_flight_and_the_rest_exactly() {
         })
         .collect();
     assert_eq!(closed.len(), 1, "one relayed connection: {events:?}");
-    assert_eq!(closed[0].0, payload.len() as u64, "bytes_up must equal bytes sent");
-    assert_eq!(closed[0].1, payload.len() as u64, "bytes_down must equal bytes echoed");
+    assert_eq!(
+        closed[0].0,
+        payload.len() as u64,
+        "bytes_up must equal bytes sent"
+    );
+    assert_eq!(
+        closed[0].1,
+        payload.len() as u64,
+        "bytes_down must equal bytes echoed"
+    );
 }

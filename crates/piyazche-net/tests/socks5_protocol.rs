@@ -357,7 +357,10 @@ fn bind_to_a_taken_port_is_reported_not_silently_ignored() {
         handshake_timeout: Duration::from_secs(1),
         idle_timeout: Duration::from_secs(1),
     };
-    let engine = OutboundEngine::new(Arc::new(Coordinator::new(ExecutionPlan::direct_only())), Duration::from_secs(1));
+    let engine = OutboundEngine::new(
+        Arc::new(Coordinator::new(ExecutionPlan::direct_only())),
+        Duration::from_secs(1),
+    );
     match Socks5Server::bind(config, engine) {
         Err(NetError::Bind { kind, .. }) => assert_eq!(kind, std::io::ErrorKind::AddrInUse),
         other => panic!("expected a bind error, got {:?}", other.map(|_| "server")),
@@ -378,7 +381,10 @@ fn non_loopback_listen_address_is_refused_before_binding() {
         handshake_timeout: Duration::from_secs(1),
         idle_timeout: Duration::from_secs(1),
     };
-    let engine = OutboundEngine::new(Arc::new(Coordinator::new(ExecutionPlan::direct_only())), Duration::from_secs(1));
+    let engine = OutboundEngine::new(
+        Arc::new(Coordinator::new(ExecutionPlan::direct_only())),
+        Duration::from_secs(1),
+    );
     assert!(matches!(
         Socks5Server::bind(config, engine),
         Err(NetError::InvalidConfig(_))

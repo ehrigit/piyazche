@@ -51,24 +51,33 @@ fn context(port: u16) -> ConnectionContext {
 #[test]
 fn reject_refuses_the_whole_plan_and_lists_every_unsupported_strategy() {
     let issues = ExecutionPlan::build(&settings(
-        vec![StrategyRequest::Sni, segmentation(32, 0), StrategyRequest::Padding],
+        vec![
+            StrategyRequest::Sni,
+            segmentation(32, 0),
+            StrategyRequest::Padding,
+        ],
         UnsupportedPolicy::Reject,
         Vec::new(),
     ))
     .expect_err("reject must refuse a plan with unsupported strategies");
 
+    assert!(issues.iter().any(
+        |i| i.subject == Subject::Strategy(StrategyId::Sni) && i.kind == IssueKind::Unsupported
+    ));
     assert!(issues
         .iter()
-        .any(|i| i.subject == Subject::Strategy(StrategyId::Sni) && i.kind == IssueKind::Unsupported));
-    assert!(issues
-        .iter()
-        .any(|i| i.subject == Subject::Strategy(StrategyId::Padding) && i.kind == IssueKind::Unsupported));
+        .any(|i| i.subject == Subject::Strategy(StrategyId::Padding)
+            && i.kind == IssueKind::Unsupported));
 }
 
 #[test]
 fn degrade_runs_what_it_can_and_reports_each_dropped_strategy() {
     let plan = ExecutionPlan::build(&settings(
-        vec![StrategyRequest::Sni, segmentation(32, 0), StrategyRequest::Padding],
+        vec![
+            StrategyRequest::Sni,
+            segmentation(32, 0),
+            StrategyRequest::Padding,
+        ],
         UnsupportedPolicy::Degrade,
         Vec::new(),
     ))
@@ -84,8 +93,10 @@ fn degrade_runs_what_it_can_and_reports_each_dropped_strategy() {
         plan.state_of(StrategyId::Padding),
         piyazche_net::coordination::StrategyState::Dropped(_)
     ));
-    assert_eq!(plan.state_of(StrategyId::Segmentation),
-        piyazche_net::coordination::StrategyState::Applied);
+    assert_eq!(
+        plan.state_of(StrategyId::Segmentation),
+        piyazche_net::coordination::StrategyState::Applied
+    );
 }
 
 #[test]
@@ -103,7 +114,10 @@ fn an_unsupported_strategy_alone_is_refused_under_reject_and_dropped_under_degra
         Vec::new(),
     ))
     .unwrap();
-    assert!(plan.applied().is_empty(), "nothing may be reported as applied");
+    assert!(
+        plan.applied().is_empty(),
+        "nothing may be reported as applied"
+    );
 }
 
 // ---- execution ordering ----
@@ -112,7 +126,11 @@ fn an_unsupported_strategy_alone_is_refused_under_reject_and_dropped_under_degra
 fn the_documented_order_is_sni_then_segmentation_then_padding() {
     assert_eq!(
         StrategyId::ORDER,
-        [StrategyId::Sni, StrategyId::Segmentation, StrategyId::Padding]
+        [
+            StrategyId::Sni,
+            StrategyId::Segmentation,
+            StrategyId::Padding
+        ]
     );
 }
 
@@ -121,14 +139,22 @@ fn applied_strategies_follow_the_documented_order_regardless_of_request_order() 
     // Requested backwards. Only segmentation can run, but the requested list
     // must still be in documented order, not in request order.
     let plan = ExecutionPlan::build(&settings(
-        vec![StrategyRequest::Padding, StrategyRequest::Sni, segmentation(16, 0)],
+        vec![
+            StrategyRequest::Padding,
+            StrategyRequest::Sni,
+            segmentation(16, 0),
+        ],
         UnsupportedPolicy::Degrade,
         Vec::new(),
     ))
     .unwrap();
     assert_eq!(
         plan.requested(),
-        &[StrategyId::Sni, StrategyId::Segmentation, StrategyId::Padding]
+        &[
+            StrategyId::Sni,
+            StrategyId::Segmentation,
+            StrategyId::Padding
+        ]
     );
     assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
 }
@@ -174,10 +200,8 @@ fn an_sni_and_segmentation_conflict_is_reported_in_the_plan() {
         Vec::new(),
     ))
     .unwrap();
-    assert!(plan
-        .dropped()
-        .iter()
-        .any(|i| i.kind == IssueKind::Conflict && i.subject == Subject::Strategy(StrategyId::Segmentation)));
+    assert!(plan.dropped().iter().any(|i| i.kind == IssueKind::Conflict
+        && i.subject == Subject::Strategy(StrategyId::Segmentation)));
     assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
 }
 

@@ -93,7 +93,10 @@ pub(crate) fn handle(client: TcpStream, id: u64, context: &Context, events: &Sen
 
     // Coordination decides the plan, then the engine opens it. A refused plan
     // opens no socket.
-    let connected = match context.engine.connect(&ConnectionContext { id, destination }) {
+    let connected = match context
+        .engine
+        .connect(&ConnectionContext { id, destination })
+    {
         Ok(connected) => connected,
         Err(reason) => {
             let _ = socks5::write_reply(

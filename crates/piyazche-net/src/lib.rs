@@ -30,8 +30,8 @@ pub mod strategy;
 
 pub use error::NetError;
 pub use event::{ConnectionSummary, EndReason, Event, HandshakeFailure, ServeSummary};
-pub use strategy::{SegmentationSettings, StrategyId};
 pub use shutdown::Shutdown;
+pub use strategy::{SegmentationSettings, StrategyId};
 
 /// Implementation status of each networking component, for `status` and
 /// `diagnostics`. Stated plainly so that nothing reads as more than it is.

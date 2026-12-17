@@ -287,7 +287,11 @@ pub(crate) fn build_with(
             }
             // Conflicts that involve an unsupported strategy are still reported,
             // so the reason is complete. They drop nothing further.
-            dropped.extend(conflicts_involving_unsupported(&requested_ids, &remaining, &dropped));
+            dropped.extend(conflicts_involving_unsupported(
+                &requested_ids,
+                &remaining,
+                &dropped,
+            ));
             remaining
         }
     };
@@ -383,7 +387,10 @@ mod tests {
         StrategyRequest::Segmentation(SegmentationSettings::new(32, 10).unwrap())
     }
 
-    fn settings(strategies: Vec<StrategyRequest>, policy: UnsupportedPolicy) -> CoordinationSettings {
+    fn settings(
+        strategies: Vec<StrategyRequest>,
+        policy: UnsupportedPolicy,
+    ) -> CoordinationSettings {
         CoordinationSettings {
             enabled_transports: Vec::new(),
             strategies,
@@ -515,7 +522,9 @@ mod tests {
         let not_built = Descriptor {
             id: StrategyId::Sni,
             requires: &[Capability::TlsLibraryHook],
-            support: Support::NotImplemented { reason: "not built" },
+            support: Support::NotImplemented {
+                reason: "not built",
+            },
         };
         let issues = build_with(
             &settings(vec![StrategyRequest::Sni], UnsupportedPolicy::Reject),
@@ -544,10 +553,7 @@ mod tests {
     #[test]
     fn a_conflict_is_refused_under_reject_with_its_reason() {
         let issues = build_with(
-            &settings(
-                vec![StrategyRequest::Sni, seg()],
-                UnsupportedPolicy::Reject,
-            ),
+            &settings(vec![StrategyRequest::Sni, seg()], UnsupportedPolicy::Reject),
             &all_implemented(),
             Transport::Direct,
         )
@@ -591,16 +597,18 @@ mod tests {
             .iter()
             .any(|i| i.subject == Subject::Strategy(StrategyId::Sni)
                 && i.kind == IssueKind::Unsupported));
-        assert!(plan
-            .dropped()
-            .iter()
-            .any(|i| i.kind == IssueKind::Conflict),
-            "the conflict must still be reported");
+        assert!(
+            plan.dropped().iter().any(|i| i.kind == IssueKind::Conflict),
+            "the conflict must still be reported"
+        );
         match plan.state_of(StrategyId::Sni) {
             StrategyState::Dropped(issue) => assert_eq!(issue.kind, IssueKind::Unsupported),
             other => panic!("unsupported reason must win, got {other:?}"),
         }
-        assert_eq!(plan.state_of(StrategyId::Segmentation), StrategyState::Applied);
+        assert_eq!(
+            plan.state_of(StrategyId::Segmentation),
+            StrategyState::Applied
+        );
     }
 
     #[test]
@@ -610,8 +618,12 @@ mod tests {
             UnsupportedPolicy::Reject,
         ))
         .unwrap_err();
-        assert!(issues.iter().any(|i| i.subject == Subject::Strategy(StrategyId::Sni)));
-        assert!(issues.iter().any(|i| i.subject == Subject::Strategy(StrategyId::Padding)));
+        assert!(issues
+            .iter()
+            .any(|i| i.subject == Subject::Strategy(StrategyId::Sni)));
+        assert!(issues
+            .iter()
+            .any(|i| i.subject == Subject::Strategy(StrategyId::Padding)));
     }
 
     #[test]

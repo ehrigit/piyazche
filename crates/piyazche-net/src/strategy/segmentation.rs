@@ -184,9 +184,8 @@ pub fn inspect(buffer: &[u8]) -> Inspection {
     if buffer.len() < RECORD_HEADER_BYTES + 4 {
         return Inspection::NeedMore;
     }
-    let handshake_len = usize::from(buffer[6]) << 16
-        | usize::from(buffer[7]) << 8
-        | usize::from(buffer[8]);
+    let handshake_len =
+        usize::from(buffer[6]) << 16 | usize::from(buffer[7]) << 8 | usize::from(buffer[8]);
     if handshake_len + 4 > record_len {
         return Inspection::Skip(SkipReason::SpansRecords);
     }
@@ -338,12 +337,16 @@ pub fn apply_first_flight<R: Read, W: Write>(
         // grow past MAX_FIRST_FLIGHT_BYTES.
         let room = (MAX_FIRST_FLIGHT_BYTES - buffer.len()).min(chunk.len());
         match reader.read(&mut chunk[..room]) {
-            Ok(0) => return forward_unchanged(writer, &buffer, SkipReason::Incomplete, 0, shutdown),
+            Ok(0) => {
+                return forward_unchanged(writer, &buffer, SkipReason::Incomplete, 0, shutdown)
+            }
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) => {}
             Err(error) => {
                 return FirstFlight {
@@ -361,12 +364,7 @@ pub(crate) fn write_counted<W: Write>(writer: &mut W, buffer: &[u8]) -> (u64, io
     let mut done = 0usize;
     while done < buffer.len() {
         match writer.write(&buffer[done..]) {
-            Ok(0) => {
-                return (
-                    done as u64,
-                    Err(io::Error::from(io::ErrorKind::WriteZero)),
-                )
-            }
+            Ok(0) => return (done as u64, Err(io::Error::from(io::ErrorKind::WriteZero))),
             Ok(n) => done += n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return (done as u64, Err(error)),
@@ -587,7 +585,10 @@ mod tests {
             inspect(b"GET / HTTP/1.1\r\n"),
             Inspection::Skip(SkipReason::NotTls)
         );
-        assert_eq!(inspect(&[0x17, 0x03, 0x03]), Inspection::Skip(SkipReason::NotTls));
+        assert_eq!(
+            inspect(&[0x17, 0x03, 0x03]),
+            Inspection::Skip(SkipReason::NotTls)
+        );
         assert_eq!(inspect(&[0x16, 0x02]), Inspection::Skip(SkipReason::NotTls));
     }
 
@@ -660,7 +661,10 @@ mod tests {
         let mut odd_suites = client_hello_record(0, None);
         let suites_at = RECORD_HEADER_BYTES + 4 + 35;
         odd_suites[suites_at + 1] = 0x03;
-        assert_eq!(inspect(&odd_suites), Inspection::Skip(SkipReason::Malformed));
+        assert_eq!(
+            inspect(&odd_suites),
+            Inspection::Skip(SkipReason::Malformed)
+        );
 
         // Extension length that does not match the remaining bytes.
         let mut bad_ext = client_hello_record(0, Some(8));
@@ -731,7 +735,11 @@ mod tests {
             }
         );
         assert_eq!(writer.writes.len(), expected_writes as usize);
-        assert_eq!(writer.concatenated(), record, "bytes must be unchanged and ordered");
+        assert_eq!(
+            writer.concatenated(),
+            record,
+            "bytes must be unchanged and ordered"
+        );
         assert_eq!(result.forwarded, record.len() as u64);
         assert!(writer.writes.iter().all(|w| w.len() <= 16));
     }
@@ -750,10 +758,7 @@ mod tests {
             Duration::from_secs(5),
             &Shutdown::new(),
         );
-        assert!(matches!(
-            result.outcome,
-            FirstFlightOutcome::Applied { .. }
-        ));
+        assert!(matches!(result.outcome, FirstFlightOutcome::Applied { .. }));
         assert_eq!(writer.concatenated(), stream);
         // The trailing bytes are one ordinary write, not part of the count.
         let last = writer.writes.last().unwrap();
@@ -840,7 +845,11 @@ mod tests {
         );
         handle.join().unwrap();
         assert_eq!(result.outcome, FirstFlightOutcome::Stopped);
-        assert_eq!(writer.writes.len(), 1, "only the first fragment was written");
+        assert_eq!(
+            writer.writes.len(),
+            1,
+            "only the first fragment was written"
+        );
         assert_eq!(result.forwarded, writer.concatenated().len() as u64);
     }
 
@@ -974,8 +983,15 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(result.outcome, FirstFlightOutcome::Stopped);
         // The step must stop well before the 250 ms pause would have ended.
-        assert!(started.elapsed() < Duration::from_millis(240), "delay must not hold shutdown");
-        assert_eq!(writer.writes.len(), 1, "only the first fragment was written");
+        assert!(
+            started.elapsed() < Duration::from_millis(240),
+            "delay must not hold shutdown"
+        );
+        assert_eq!(
+            writer.writes.len(),
+            1,
+            "only the first fragment was written"
+        );
     }
 
     #[test]

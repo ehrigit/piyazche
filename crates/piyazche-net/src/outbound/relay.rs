@@ -97,10 +97,12 @@ impl Cause {
         if reason == EndReason::Completed {
             return reason;
         }
-        match self
-            .0
-            .compare_exchange(Self::NONE, Self::code(reason), Ordering::SeqCst, Ordering::SeqCst)
-        {
+        match self.0.compare_exchange(
+            Self::NONE,
+            Self::code(reason),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
             Ok(_) => reason,
             Err(earlier) => Self::decode(earlier).unwrap_or(reason),
         }
@@ -488,7 +490,10 @@ mod tests {
         let (accepted, result) = write_counted(&mut writer, &payload);
         let error = result.expect_err("a stalled peer must fail the write");
         assert_eq!(error.kind(), ErrorKind::TimedOut);
-        assert!(accepted < payload.len() as u64, "the stall must cut the write short");
+        assert!(
+            accepted < payload.len() as u64,
+            "the stall must cut the write short"
+        );
 
         sender.shutdown(NetShutdown::Both).unwrap();
         let mut received = Vec::new();
@@ -498,7 +503,10 @@ mod tests {
             received.len() as u64,
             "the count must equal the bytes that really arrived"
         );
-        assert!(received.iter().all(|&b| b == 0x33), "bytes must be unchanged");
+        assert!(
+            received.iter().all(|&b| b == 0x33),
+            "bytes must be unchanged"
+        );
     }
 
     #[test]

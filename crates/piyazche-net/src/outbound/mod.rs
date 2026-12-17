@@ -10,7 +10,7 @@ mod relay;
 
 use std::net::IpAddr;
 
-pub use engine::{Connected, ConnectFailure, OutboundEngine};
+pub use engine::{ConnectFailure, Connected, OutboundEngine};
 pub use relay::{relay, FirstFlightSpec, RelayOutcome};
 
 /// Where a connection should go.

@@ -20,8 +20,22 @@ pub const REDACTED_BRIDGE_LINE: &str = "[REDACTED BRIDGE LINE]";
 
 /// Key names matched exactly, after normalization.
 const EXACT_SENSITIVE_KEYS: &[&str] = &[
-    "key", "pass", "pw", "psk", "auth", "host", "hostname", "address", "addr", "ip",
-    "destination", "dest", "target", "peer", "remote", "endpoint",
+    "key",
+    "pass",
+    "pw",
+    "psk",
+    "auth",
+    "host",
+    "hostname",
+    "address",
+    "addr",
+    "ip",
+    "destination",
+    "dest",
+    "target",
+    "peer",
+    "remote",
+    "endpoint",
 ];
 
 /// Substrings that mark a normalized key as sensitive.

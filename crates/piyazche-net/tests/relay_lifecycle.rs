@@ -11,8 +11,8 @@ use common::*;
 use piyazche_net::coordination::{
     ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Issue, IssueKind, Subject,
 };
-use piyazche_net::StrategyId;
 use piyazche_net::outbound::{ConnectFailure, Destination, Host, OutboundEngine};
+use piyazche_net::StrategyId;
 use piyazche_net::{EndReason, Event};
 
 const REP_SUCCEEDED: u8 = 0;

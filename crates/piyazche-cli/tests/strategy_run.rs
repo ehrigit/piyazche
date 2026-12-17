@@ -196,7 +196,10 @@ impl Running {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "run did not exit");
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "run did not exit"
+            );
             thread::sleep(Duration::from_millis(20));
         };
         // Readers finish once the pipes close.
@@ -217,7 +220,9 @@ impl Drop for Running {
 /// SOCKS5 CONNECT to `target` on loopback. Returns the connected stream.
 fn socks_connect(proxy: u16, target: u16) -> TcpStream {
     let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy)).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     client.write_all(&[5, 1, 0]).unwrap();
     let mut choice = [0u8; 2];
     client.read_exact(&mut choice).unwrap();
@@ -260,7 +265,10 @@ fn segmentation_through_run_delivers_exact_bytes_and_reports_real_writes() {
     let mut payload = hello.clone();
     payload.extend_from_slice(b"TRAILING-APPLICATION-DATA");
     let back = round_trip(proxy, echo, &payload);
-    assert_eq!(back, payload, "echo must receive and return the exact bytes");
+    assert_eq!(
+        back, payload,
+        "echo must receive and return the exact bytes"
+    );
 
     let (code, out, err) = running.shutdown();
     assert_eq!(code, OK, "stderr: {err}");
@@ -270,11 +278,21 @@ fn segmentation_through_run_delivers_exact_bytes_and_reports_real_writes() {
     // separate counted write.
     let expected = hello.len().div_ceil(32);
     assert!(
-        out.contains(&format!("segmentation: 1 connection(s), {expected} application write(s)")),
+        out.contains(&format!(
+            "segmentation: 1 connection(s), {expected} application write(s)"
+        )),
         "stdout: {out}"
     );
-    assert!(err.contains(&format!("strategy.applied id=1 strategy=segmentation writes={expected}")), "{err}");
-    assert!(err.contains(&format!("segmented_writes={expected}")), "{err}");
+    assert!(
+        err.contains(&format!(
+            "strategy.applied id=1 strategy=segmentation writes={expected}"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("segmented_writes={expected}")),
+        "{err}"
+    );
     assert!(err.contains("net.connection.started id=1"), "{err}");
     assert!(err.contains("net.connection.completed id=1"), "{err}");
 }
@@ -296,7 +314,10 @@ fn with_segmentation_disabled_the_normal_path_is_unchanged() {
 
     let (code, out, err) = running.shutdown();
     assert_eq!(code, OK, "{err}");
-    assert!(out.contains("segmentation: 0 connection(s), 0 application write(s)"), "{out}");
+    assert!(
+        out.contains("segmentation: 0 connection(s), 0 application write(s)"),
+        "{out}"
+    );
     assert!(!err.contains("strategy.applied"), "{err}");
     assert!(!err.contains("strategy.enabled"), "{err}");
     assert!(err.contains("coordination.plan.created"), "{err}");
@@ -308,7 +329,8 @@ fn sni_under_degrade_is_reported_dropped_and_segmentation_still_runs_exactly() {
     let scratch = Scratch::new("sni-degrade");
     let echo = echo_server();
     let port = free_port();
-    let extra = "[selection]\nunsupported_combination = \"degrade\"\n[strategies.sni]\nenabled = true\n";
+    let extra =
+        "[selection]\nunsupported_combination = \"degrade\"\n[strategies.sni]\nenabled = true\n";
     let config = scratch.config(&segmentation_config(port, 40, 0, extra));
     let running = Running::start(&config);
     let proxy = running.port();
@@ -321,7 +343,10 @@ fn sni_under_degrade_is_reported_dropped_and_segmentation_still_runs_exactly() {
     assert_eq!(code, OK, "{err}");
     assert!(err.contains("strategy.unsupported strategy=sni"), "{err}");
     assert!(err.contains("coordination.conflict.detected"), "{err}");
-    assert!(err.contains("strategy.applied id=1 strategy=segmentation"), "{err}");
+    assert!(
+        err.contains("strategy.applied id=1 strategy=segmentation"),
+        "{err}"
+    );
     // SNI must never be presented as applied.
     assert!(!err.contains("strategy.applied id=1 strategy=sni"), "{err}");
     assert!(out.contains("segmentation: 1 connection(s)"), "{out}");
@@ -337,9 +362,20 @@ fn sni_under_reject_refuses_run_before_anything_binds() {
     ));
     let output = piyazche(&["run", "--config", path_str(&config)]);
     assert_eq!(output.status.code(), Some(NOT_IMPLEMENTED));
-    assert!(!text(&output.stdout).contains("listening"), "{}", text(&output.stdout));
-    assert!(text(&output.stderr).contains("strategy.unsupported strategy=sni"), "{}", text(&output.stderr));
-    assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(), "port must stay free");
+    assert!(
+        !text(&output.stdout).contains("listening"),
+        "{}",
+        text(&output.stdout)
+    );
+    assert!(
+        text(&output.stderr).contains("strategy.unsupported strategy=sni"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert!(
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(),
+        "port must stay free"
+    );
 }
 
 #[test]
@@ -365,9 +401,15 @@ fn an_enabled_transport_is_refused_by_run_before_the_port_is_bound() {
         assert!(!text(&output.stdout).contains("listening"));
         assert!(!text(&output.stderr).contains("net.listening"));
         assert!(text(&output.stderr).contains("transports.webtunnel"));
-        assert!(!exe.exists(), "no transport executable may be started or created");
+        assert!(
+            !exe.exists(),
+            "no transport executable may be started or created"
+        );
     }
-    assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(), "port must stay free");
+    assert!(
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok(),
+        "port must stay free"
+    );
 }
 
 #[test]
@@ -394,13 +436,20 @@ fn check_and_status_report_strategy_states_without_presenting_unsupported_as_app
     let check = piyazche(&["check", "--config", path_str(&degrade)]);
     assert_eq!(check.status.code(), Some(OK));
     let out = text(&check.stdout);
-    assert!(out.contains("module strategies.sni: enabled-not-implemented"), "{out}");
+    assert!(
+        out.contains("module strategies.sni: enabled-not-implemented"),
+        "{out}"
+    );
     assert!(out.contains("strategy sni: dropped"), "{out}");
     assert!(out.contains("strategy padding: dropped"), "{out}");
     assert!(!out.contains("strategy sni: applied"), "{out}");
     assert!(!out.contains("strategy padding: applied"), "{out}");
     let status = piyazche(&["status", "--config", path_str(&degrade)]);
-    assert!(text(&status.stdout).contains("active connections: not applicable"), "{}", text(&status.stdout));
+    assert!(
+        text(&status.stdout).contains("active connections: not applicable"),
+        "{}",
+        text(&status.stdout)
+    );
 
     let reject = scratch.config("config_version = 1\n[strategies.padding]\nenabled = true\nmax_padding_bytes = 64\nmax_overhead_percent = 5\n");
     let check = piyazche(&["check", "--config", path_str(&reject)]);

@@ -43,7 +43,8 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-const SEG_ON: &str = "[strategies.segmentation]\nenabled = true\nfragment_size = 32\nfragment_delay_ms = 10\n";
+const SEG_ON: &str =
+    "[strategies.segmentation]\nenabled = true\nfragment_size = 32\nfragment_delay_ms = 10\n";
 
 #[test]
 fn check_reports_segmentation_as_applied_with_its_real_state() {
@@ -111,7 +112,13 @@ fn run_refuses_an_unsupported_plan_before_binding_anything() {
 #[test]
 fn status_shows_coordination_and_states_in_json() {
     let path = scratch("status-json", SEG_ON);
-    let output = piyazche(&["status", "--config", path.to_str().unwrap(), "--format", "json"]);
+    let output = piyazche(&[
+        "status",
+        "--config",
+        path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
     assert_eq!(code(&output), OK, "{}", stderr(&output));
     let text = stdout(&output);
     assert!(text.contains("\"coordination\""), "{text}");

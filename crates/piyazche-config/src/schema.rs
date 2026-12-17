@@ -335,7 +335,10 @@ fn strategies(
                 .for_key("strategies.segmentation.min_chunk_bytes"));
             }
         }
-        for (key, present) in [("min_chunk_bytes", min.is_some()), ("max_chunk_bytes", max.is_some())] {
+        for (key, present) in [
+            ("min_chunk_bytes", min.is_some()),
+            ("max_chunk_bytes", max.is_some()),
+        ] {
             if present {
                 notices.push(format!(
                     "strategies.segmentation.{key} is accepted but ignored in this build; use fragment_size and fragment_delay_ms"
@@ -374,7 +377,6 @@ fn strategies(
         notices,
     ))
 }
-
 
 fn diagnostics(root: &mut Section, defaults: &Config) -> Result<Diagnostics, ConfigError> {
     let d = &defaults.diagnostics;

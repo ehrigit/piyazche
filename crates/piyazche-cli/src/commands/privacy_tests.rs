@@ -251,9 +251,7 @@ fn run_logs_stdout_and_report_never_expose_planted_values() {
 
 #[test]
 fn config_error_messages_never_echo_a_planted_value() {
-    let bad = format!(
-        "config_version = 1\n[inbound.socks5]\nport = \"{PLANTED_CONFIG_VALUE}\"\n"
-    );
+    let bad = format!("config_version = 1\n[inbound.socks5]\nport = \"{PLANTED_CONFIG_VALUE}\"\n");
     let error = Config::parse_str(&bad).expect_err("string port is invalid");
     let loaded = Loaded {
         source: "bad.toml".to_string(),
@@ -280,7 +278,10 @@ fn config_error_messages_never_echo_a_planted_value() {
         String::from_utf8_lossy(&err)
     );
     assert!(!text.contains(PLANTED_CONFIG_VALUE), "{text}");
-    assert!(text.contains("port"), "the key name should be reported: {text}");
+    assert!(
+        text.contains("port"),
+        "the key name should be reported: {text}"
+    );
 }
 
 #[test]
@@ -390,7 +391,10 @@ fn sustained_failures_with_eviction_never_retain_planted_values() {
         }
     }
 
-    assert!(sink.buffer().len() <= CAPACITY, "retention exceeded capacity");
+    assert!(
+        sink.buffer().len() <= CAPACITY,
+        "retention exceeded capacity"
+    );
     assert_eq!(sink.buffer().len(), CAPACITY);
     assert_eq!(
         sink.buffer().dropped(),

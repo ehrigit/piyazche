@@ -49,7 +49,11 @@ impl StrategyId {
     /// Documented execution order. A strategy earlier in this list acts on the
     /// bytes before a later one does. SNI rewriting must see the ClientHello
     /// before segmentation splits it. Padding comes last, at the framing layer.
-    pub const ORDER: [StrategyId; 3] = [StrategyId::Sni, StrategyId::Segmentation, StrategyId::Padding];
+    pub const ORDER: [StrategyId; 3] = [
+        StrategyId::Sni,
+        StrategyId::Segmentation,
+        StrategyId::Padding,
+    ];
 
     /// Short stable name.
     pub const fn name(self) -> &'static str {

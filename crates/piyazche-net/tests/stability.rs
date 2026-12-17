@@ -76,7 +76,10 @@ fn collect_until(harness: &Harness, done: impl Fn(&Event) -> bool) -> Vec<Event>
     let mut seen = Vec::new();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match harness.events.recv_timeout(remaining.max(Duration::from_millis(1))) {
+        match harness
+            .events
+            .recv_timeout(remaining.max(Duration::from_millis(1)))
+        {
             Ok(event) => {
                 let hit = done(&event);
                 seen.push(event);
@@ -546,12 +549,17 @@ fn a_destination_that_stops_reading_ends_by_idle_timeout_with_exact_counts() {
     assert_eq!(closed.end, EndReason::IdleTimeout);
 
     release_tx.send(()).unwrap();
-    let received = report_rx.recv_timeout(DEADLINE).expect("destination report");
+    let received = report_rx
+        .recv_timeout(DEADLINE)
+        .expect("destination report");
     assert_eq!(
         closed.bytes_up, received,
         "the counter must equal the bytes the destination really received"
     );
-    assert!(closed.bytes_up < 8 * 1024 * 1024, "the stall must cut the transfer short");
+    assert!(
+        closed.bytes_up < 8 * 1024 * 1024,
+        "the stall must cut the transfer short"
+    );
     let _ = writer.join();
     let (summary, _) = harness.stop();
     assert_ledger_balanced(&summary);
@@ -868,4 +876,3 @@ fn shutdown_with_several_stalled_clients_finishes_within_the_handshake_bound() {
     assert_all_closed(&events);
     drop(stalled);
 }
-

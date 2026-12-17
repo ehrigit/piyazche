@@ -148,11 +148,9 @@ impl OutboundEngine {
             .plan(context)
             .map_err(ConnectFailure::Coordination)?;
         let stream = match plan.transport {
-            Transport::Direct => connect_direct(
-                &context.destination,
-                self.connect_timeout,
-                &self.resolver,
-            )?,
+            Transport::Direct => {
+                connect_direct(&context.destination, self.connect_timeout, &self.resolver)?
+            }
         };
         Ok(Connected { stream, plan })
     }
@@ -234,7 +232,7 @@ fn classify(error: &io::Error) -> ConnectFailure {
 mod tests {
     use super::*;
     use crate::coordination::{ConnectionContext, ConnectionPlan, Coordination, CoordinationError};
-    use crate::coordination::{ExecutionPlan, Coordinator};
+    use crate::coordination::{Coordinator, ExecutionPlan};
 
     fn engine(limit: usize) -> OutboundEngine {
         OutboundEngine::new(
@@ -268,10 +266,7 @@ mod tests {
             host: Host::Domain("localhost".into()),
             port: 9,
         };
-        let context = ConnectionContext {
-            id: 1,
-            destination,
-        };
+        let context = ConnectionContext { id: 1, destination };
         assert_eq!(
             engine.connect(&context).err(),
             Some(ConnectFailure::ResolverBusy)

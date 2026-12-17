@@ -72,7 +72,12 @@ fn network_events_never_expose_destinations_clients_or_payload() {
     // 3. CONNECT to a planted name that cannot resolve.
     let mut client = connect(harness.addr);
     greet(&mut client);
-    let reply = request(&mut client, CONNECT, &domain(PLANTED_BAD_HOST), PLANTED_PORT);
+    let reply = request(
+        &mut client,
+        CONNECT,
+        &domain(PLANTED_BAD_HOST),
+        PLANTED_PORT,
+    );
     assert_ne!(reply.code, 0, "unresolvable name must fail");
     drop(client);
 
@@ -84,7 +89,9 @@ fn network_events_never_expose_destinations_clients_or_payload() {
         "the successful relays must have produced events: {events:?}"
     );
     assert!(
-        events.iter().any(|e| matches!(e, Event::ConnectFailed { .. })),
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ConnectFailed { .. })),
         "the failed connect must have produced an event: {events:?}"
     );
 
@@ -177,7 +184,12 @@ fn strategy_events_never_carry_planted_sni_or_payload() {
     let hello = client_hello_with_sni(PLANTED_SNI);
     let mut client = connect(harness.addr);
     greet(&mut client);
-    let reply = request(&mut client, CONNECT, &ipv4(Ipv4Addr::LOCALHOST), echo.port());
+    let reply = request(
+        &mut client,
+        CONNECT,
+        &ipv4(Ipv4Addr::LOCALHOST),
+        echo.port(),
+    );
     assert_eq!(reply.code, 0);
     client.write_all(&hello).expect("send hello");
     let mut echoed = vec![0u8; hello.len()];
@@ -207,7 +219,10 @@ fn strategy_events_never_carry_planted_sni_or_payload() {
     for event in &events {
         let text = format!("{event:?}");
         assert!(!text.contains(PLANTED_SNI), "event leaks SNI: {text}");
-        assert!(!text.contains("planted-sni"), "event leaks SNI part: {text}");
+        assert!(
+            !text.contains("planted-sni"),
+            "event leaks SNI part: {text}"
+        );
         assert!(!text.contains("127.0.0.1"), "event leaks address: {text}");
     }
 }
@@ -272,11 +287,20 @@ fn concurrent_failures_never_expose_planted_destinations_or_payload() {
 
     let (summary, events) = harness.stop();
     assert_ledger_balanced(&summary);
-    assert_eq!(summary.accepted, CLIENTS as u64, "every client was accepted");
+    assert_eq!(
+        summary.accepted, CLIENTS as u64,
+        "every client was accepted"
+    );
     assert!(summary.failed > 0, "failures must be counted: {summary:?}");
 
     let rendered = format!("{events:?} {summary:?}");
-    for forbidden in [HOST, "planted-concurrent", "PLANTED-CONCURRENT", "127.0.0.1", "::1"] {
+    for forbidden in [
+        HOST,
+        "planted-concurrent",
+        "PLANTED-CONCURRENT",
+        "127.0.0.1",
+        "::1",
+    ] {
         assert!(
             !rendered.contains(forbidden),
             "concurrent failure output leaked {forbidden:?}"

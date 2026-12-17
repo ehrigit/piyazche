@@ -553,7 +553,12 @@ fn coordination_json(plan: &Result<ExecutionPlan, Vec<Issue>>) -> Json {
             ),
             (
                 "dropped",
-                Json::Array(plan.dropped().iter().map(|i| Json::Str(issue_text(i))).collect()),
+                Json::Array(
+                    plan.dropped()
+                        .iter()
+                        .map(|i| Json::Str(issue_text(i)))
+                        .collect(),
+                ),
             ),
         ]),
         Err(issues) => Json::object([
@@ -1028,7 +1033,10 @@ fn record<E: Write>(event: Event, sink: &mut EventSink<E>) {
                 ("completed", &summary.completed.to_string()),
                 ("failed", &summary.failed.to_string()),
                 ("peak_active", &summary.peak_active.to_string()),
-                ("segmented_connections", &summary.segmented_connections.to_string()),
+                (
+                    "segmented_connections",
+                    &summary.segmented_connections.to_string(),
+                ),
                 ("segmented_writes", &summary.segmented_writes.to_string()),
             ],
         ),

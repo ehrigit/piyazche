@@ -149,7 +149,10 @@ impl Running {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            assert!(started.elapsed() < DEADLINE, "run did not exit after stdin closed");
+            assert!(
+                started.elapsed() < DEADLINE,
+                "run did not exit after stdin closed"
+            );
             thread::sleep(Duration::from_millis(20));
         };
         // Drain whatever log lines are still in the pipe.
@@ -236,7 +239,10 @@ fn closing_stdin_shuts_down_cleanly_while_a_relay_is_open() {
     // Shut down while the relay is still open.
     let (code, log) = running.shut_down();
     assert_eq!(code, Some(0), "{log}");
-    assert!(log.contains("net.stopped"), "the stop must be reported: {log}");
+    assert!(
+        log.contains("net.stopped"),
+        "the stop must be reported: {log}"
+    );
 
     // The client is closed by the server, not left hanging.
     let mut rest = Vec::new();

@@ -14,8 +14,8 @@ mod interface;
 mod plan;
 
 pub use interface::{
-    ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Issue, IssueKind,
-    Subject, Transport, INVALID_PARAMETERS,
+    ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Issue, IssueKind, Subject,
+    Transport, INVALID_PARAMETERS,
 };
 pub use plan::{
     invalid_parameters, CoordinationSettings, ExecutionPlan, Fallback, StrategyRequest,

@@ -39,7 +39,11 @@ fn the_configured_max_events_is_enforced_under_sustained_production() {
     apply_loaded_config(&loaded, &mut sink);
 
     for port in 0..50 {
-        sink.emit(LogLevel::Info, "net.listening", &[("port", &port.to_string())]);
+        sink.emit(
+            LogLevel::Info,
+            "net.listening",
+            &[("port", &port.to_string())],
+        );
     }
     // `config.loaded` plus 50 events; only the newest three are retained.
     assert_eq!(sink.buffer().capacity(), 3, "the default must not apply");
