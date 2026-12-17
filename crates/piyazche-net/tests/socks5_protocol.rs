@@ -344,7 +344,7 @@ fn connection_limit_rejects_extra_clients_and_recovers() {
 
 #[test]
 fn bind_to_a_taken_port_is_reported_not_silently_ignored() {
-    use piyazche_net::coordination::DirectOnly;
+    use piyazche_net::coordination::{Coordinator, ExecutionPlan};
     use piyazche_net::inbound::{ServerConfig, Socks5Server};
     use piyazche_net::outbound::OutboundEngine;
     use piyazche_net::NetError;
@@ -357,7 +357,7 @@ fn bind_to_a_taken_port_is_reported_not_silently_ignored() {
         handshake_timeout: Duration::from_secs(1),
         idle_timeout: Duration::from_secs(1),
     };
-    let engine = OutboundEngine::new(Arc::new(DirectOnly), Duration::from_secs(1));
+    let engine = OutboundEngine::new(Arc::new(Coordinator::new(ExecutionPlan::direct_only())), Duration::from_secs(1));
     match Socks5Server::bind(config, engine) {
         Err(NetError::Bind { kind, .. }) => assert_eq!(kind, std::io::ErrorKind::AddrInUse),
         other => panic!("expected a bind error, got {:?}", other.map(|_| "server")),
@@ -366,7 +366,7 @@ fn bind_to_a_taken_port_is_reported_not_silently_ignored() {
 
 #[test]
 fn non_loopback_listen_address_is_refused_before_binding() {
-    use piyazche_net::coordination::DirectOnly;
+    use piyazche_net::coordination::{Coordinator, ExecutionPlan};
     use piyazche_net::inbound::{ServerConfig, Socks5Server};
     use piyazche_net::outbound::OutboundEngine;
     use piyazche_net::NetError;
@@ -378,7 +378,7 @@ fn non_loopback_listen_address_is_refused_before_binding() {
         handshake_timeout: Duration::from_secs(1),
         idle_timeout: Duration::from_secs(1),
     };
-    let engine = OutboundEngine::new(Arc::new(DirectOnly), Duration::from_secs(1));
+    let engine = OutboundEngine::new(Arc::new(Coordinator::new(ExecutionPlan::direct_only())), Duration::from_secs(1));
     assert!(matches!(
         Socks5Server::bind(config, engine),
         Err(NetError::InvalidConfig(_))

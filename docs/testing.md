@@ -38,6 +38,8 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | Coordination: no modules, segmentation alone, SNI and padding refused or dropped, transports always refused, missing capability, unimplemented before capability, documented order, conflicts under both policies, duplicates, determinism | `piyazche-net/src/coordination/plan.rs` | unit |
 | Privacy of strategy events: a planted SNI and payload, and destination addresses, absent from every event's debug output | `piyazche-net/tests/privacy.rs` | integration |
 | `check`, `status`, and `run` plan output: applied and dropped states, degrade behaviour, transport refusal, refusal before bind, JSON coordination block | `piyazche-cli/tests/strategy_plan.rs` | end-to-end |
+| Running `run` with strategies: SOCKS5 client to echo server with segmentation on (exact bytes, printed and event counters equal the real writes), segmentation off (no strategy events), SNI under degrade and reject, transport refusal before any bind | `piyazche-cli/tests/strategy_run.rs` | end-to-end |
+| Coordinator at the engine: a refused plan opens no socket to the destination; a valid plan does | `piyazche-net/tests/coordination.rs` | integration |
 | Module state mapping: only segmentation reports `enabled-implemented` | `piyazche-core` unit tests | unit |
 
 The end-to-end tests run the compiled `piyazche` binary. The "no process starts"

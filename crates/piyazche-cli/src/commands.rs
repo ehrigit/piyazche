@@ -474,7 +474,7 @@ fn status<O: Write, E: Write>(
             );
             write_line(
                 out,
-                "active connections: 0 (status does not run the listener; see `run` for the live count)",
+                "active connections: not applicable (status does not run the listener; `run` reports peak_active when it stops)",
             );
             write_line(
                 out,

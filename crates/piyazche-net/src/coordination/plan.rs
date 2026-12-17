@@ -264,8 +264,10 @@ pub(crate) fn build_with(
     let mut dropped: Vec<Issue> = Vec::new();
     let applied: Vec<StrategyId> = match settings.policy {
         UnsupportedPolicy::Reject => {
+            // Under reject the whole plan is refused, so every conflict among the
+            // requested strategies is a reason, the same as under degrade.
             let mut issues = unsupported;
-            issues.extend(conflicts_within(&supported));
+            issues.extend(conflicts_within(&requested_ids));
             if !issues.is_empty() {
                 return Err(issues);
             }

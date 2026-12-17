@@ -46,14 +46,3 @@ impl Coordination for Coordinator {
         Ok(self.plan.connection_plan())
     }
 }
-
-/// The baseline coordinator: direct TCP and no strategies. It is what a
-/// configuration with every module disabled produces.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DirectOnly;
-
-impl Coordination for DirectOnly {
-    fn plan(&self, _context: &ConnectionContext) -> Result<ConnectionPlan, CoordinationError> {
-        Ok(ExecutionPlan::direct_only().connection_plan())
-    }
-}

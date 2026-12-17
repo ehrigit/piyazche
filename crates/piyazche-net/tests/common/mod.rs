@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use piyazche_net::coordination::{Coordinator, DirectOnly, ExecutionPlan};
+use piyazche_net::coordination::{Coordinator, ExecutionPlan};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
 use piyazche_net::outbound::OutboundEngine;
 use piyazche_net::{Event, ServeSummary, Shutdown};
@@ -113,7 +113,7 @@ impl Harness {
             max_connections,
             handshake,
             idle,
-            Arc::new(DirectOnly),
+            Arc::new(Coordinator::new(ExecutionPlan::direct_only())),
         )
     }
 

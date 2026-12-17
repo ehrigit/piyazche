@@ -238,6 +238,9 @@ Not implemented for direct TCP. Padding would become application data in an
 ordinary byte stream. It is refused under `reject` and dropped under `degrade`.
 A future transport must provide a framing layer where padding is safe.
 
+The two budgets are range-checked and stored, but no code path passes them to a
+strategy yet: padding has no implementation, so there is nothing to bound.
+
 ### Coordination (`[selection].unsupported_combination`)
 
 The coordinator builds one execution plan before any listener binds:

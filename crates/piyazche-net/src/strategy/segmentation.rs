@@ -727,6 +727,90 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_equals_the_bytes_actually_written_including_trailing_data() {
+        let record = client_hello_record(0, Some(8));
+        let mut stream = record.clone();
+        stream.extend_from_slice(b"tail");
+        let mut writer = Recorder::default();
+        let result = apply_first_flight(
+            &mut Cursor::new(stream.clone()),
+            &mut writer,
+            settings(24, 0),
+            Duration::from_secs(5),
+            &Shutdown::new(),
+        );
+        assert_eq!(result.forwarded, writer.concatenated().len() as u64);
+        assert_eq!(result.forwarded, stream.len() as u64);
+    }
+
+    /// Accepts `ok_writes` writes, then fails. Used to check that `forwarded`
+    /// counts only the bytes that really reached the writer.
+    struct FailAfter {
+        ok_writes: usize,
+        accepted: Vec<u8>,
+    }
+
+    impl Write for FailAfter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.ok_writes == 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            self.ok_writes -= 1;
+            self.accepted.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_write_failure_midway_reports_exactly_the_bytes_already_written() {
+        let record = client_hello_record(32, Some(64));
+        let mut writer = FailAfter {
+            ok_writes: 2,
+            accepted: Vec::new(),
+        };
+        let result = apply_first_flight(
+            &mut Cursor::new(record.clone()),
+            &mut writer,
+            settings(16, 0),
+            Duration::from_secs(5),
+            &Shutdown::new(),
+        );
+        assert_eq!(
+            result.outcome,
+            FirstFlightOutcome::Failed(io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(result.forwarded, 32);
+        assert_eq!(writer.accepted, record[..32].to_vec(), "prefix is exact");
+    }
+
+    #[test]
+    fn a_stop_during_the_delay_reports_exactly_the_bytes_already_written() {
+        let record = client_hello_record(32, Some(64));
+        let shutdown = Shutdown::new();
+        let stopper = shutdown.clone();
+        // Stop while the delay before the second write is in progress.
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            stopper.request();
+        });
+        let mut writer = Recorder::default();
+        let result = apply_first_flight(
+            &mut Cursor::new(record.clone()),
+            &mut writer,
+            settings(16, 250),
+            Duration::from_secs(5),
+            &shutdown,
+        );
+        handle.join().unwrap();
+        assert_eq!(result.outcome, FirstFlightOutcome::Stopped);
+        assert_eq!(writer.writes.len(), 1, "only the first fragment was written");
+        assert_eq!(result.forwarded, writer.concatenated().len() as u64);
+    }
+
+    #[test]
     fn non_tls_input_is_forwarded_unchanged_and_reported() {
         let request = b"GET / HTTP/1.1\r\nHost: example\r\n\r\n".to_vec();
         let mut reader = Cursor::new(request.clone());

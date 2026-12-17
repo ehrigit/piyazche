@@ -199,7 +199,9 @@ fn direct_connect_with_no_time_budget_reports_timeout_without_connecting() {
         port: 9,
     };
     let engine = OutboundEngine::new(
-        Arc::new(piyazche_net::coordination::DirectOnly),
+        Arc::new(piyazche_net::coordination::Coordinator::new(
+            piyazche_net::coordination::ExecutionPlan::direct_only(),
+        )),
         Duration::ZERO,
     );
     assert_eq!(
@@ -216,7 +218,9 @@ fn domain_that_cannot_resolve_is_a_resolution_failure() {
         port: 9,
     };
     let engine = OutboundEngine::new(
-        Arc::new(piyazche_net::coordination::DirectOnly),
+        Arc::new(piyazche_net::coordination::Coordinator::new(
+            piyazche_net::coordination::ExecutionPlan::direct_only(),
+        )),
         Duration::from_secs(5),
     );
     let started = Instant::now();
