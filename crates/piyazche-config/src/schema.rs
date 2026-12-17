@@ -4,13 +4,15 @@
 //! newer schema reports an unsupported version rather than a pile of unknown
 //! fields. Every section is finished, which rejects leftover keys.
 
+use std::net::IpAddr;
+
 use piyazche_core::{LogFormat, LogLevel};
 
 use crate::error::{ConfigError, ConfigErrorKind};
 use crate::model::{
-    Config, Diagnostics, Endpoint, Health, Logging, PaddingConfig, Paths, SegmentationConfig,
-    Selection, SelectionMode, Strategies, ToggleConfig, TransportConfig, Transports,
-    UnsupportedCombination, UploadPolicy, CONFIG_VERSION,
+    Config, Diagnostics, Endpoint, Health, Inbound, Logging, Outbound, PaddingConfig, Paths,
+    SegmentationConfig, Selection, SelectionMode, Socks5, Strategies, ToggleConfig,
+    TransportConfig, Transports, UnsupportedCombination, UploadPolicy, CONFIG_VERSION,
 };
 use crate::section::Section;
 use crate::toml_subset::{Item, Table, Value};
@@ -27,6 +29,8 @@ pub(crate) fn from_table(table: Table) -> Result<Config, ConfigError> {
     let logging = logging(&mut root, &defaults)?;
     let health = health(&mut root, &defaults)?;
     let paths = paths(&mut root)?;
+    let inbound = inbound(&mut root, &defaults)?;
+    let outbound = outbound(&mut root, &defaults)?;
     let endpoints = endpoints(&mut root)?;
     let selection = selection(&mut root, &defaults)?;
     let transports = transports(&mut root)?;
@@ -40,6 +44,8 @@ pub(crate) fn from_table(table: Table) -> Result<Config, ConfigError> {
         logging,
         health,
         paths,
+        inbound,
+        outbound,
         endpoints,
         selection,
         transports,
@@ -147,6 +153,60 @@ fn paths(root: &mut Section) -> Result<Paths, ConfigError> {
     let state_dir = s.text("state_dir")?;
     s.finish()?;
     Ok(Paths { state_dir })
+}
+
+fn inbound(root: &mut Section, defaults: &Config) -> Result<Inbound, ConfigError> {
+    let mut inb = root
+        .section("inbound")?
+        .unwrap_or_else(|| Section::empty("inbound"));
+    let socks5 = {
+        let d = &defaults.inbound.socks5;
+        let mut s = inb
+            .section("socks5")?
+            .unwrap_or_else(|| Section::empty("inbound.socks5"));
+        let enabled = s.flag("enabled")?.unwrap_or(d.enabled);
+        let listen_addr = match s.text("listen_addr")? {
+            None => d.listen_addr,
+            // The rejected text is never echoed: only the key is named.
+            Some(text) => text.parse::<IpAddr>().map_err(|_| {
+                ConfigError::new(
+                    ConfigErrorKind::InvalidValue,
+                    "invalid value: expected an IP address literal",
+                )
+                .for_key("inbound.socks5.listen_addr")
+            })?,
+        };
+        let value = Socks5 {
+            enabled,
+            listen_addr,
+            port: s.ranged("port", limits::SOCKS5_PORT)?.unwrap_or(d.port),
+            max_connections: s
+                .ranged("max_connections", limits::SOCKS5_CONNECTIONS)?
+                .unwrap_or(d.max_connections),
+            handshake_timeout_ms: s
+                .ranged("handshake_timeout_ms", limits::SOCKS5_HANDSHAKE_MS)?
+                .unwrap_or(d.handshake_timeout_ms),
+            idle_timeout_secs: s
+                .ranged("idle_timeout_secs", limits::SOCKS5_IDLE_SECS)?
+                .unwrap_or(d.idle_timeout_secs),
+        };
+        s.finish()?;
+        value
+    };
+    inb.finish()?;
+    Ok(Inbound { socks5 })
+}
+
+fn outbound(root: &mut Section, defaults: &Config) -> Result<Outbound, ConfigError> {
+    let d = &defaults.outbound;
+    let mut s = root
+        .section("outbound")?
+        .unwrap_or_else(|| Section::empty("outbound"));
+    let connect_timeout_ms = s
+        .ranged("connect_timeout_ms", limits::OUTBOUND_CONNECT_MS)?
+        .unwrap_or(d.connect_timeout_ms);
+    s.finish()?;
+    Ok(Outbound { connect_timeout_ms })
 }
 
 fn endpoints(root: &mut Section) -> Result<Vec<Endpoint>, ConfigError> {

@@ -1,0 +1,179 @@
+//! Listener and accept loop.
+//!
+//! Connections are served on scoped threads, so `serve` returns only after
+//! every connection thread has finished. The accept loop owns all logging
+//! through events, and it never blocks indefinitely: it polls for shutdown.
+
+use std::io;
+use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use super::handler::{self, Context};
+use crate::error::NetError;
+use crate::event::{Event, HandshakeFailure, ServeSummary};
+use crate::outbound::OutboundEngine;
+use crate::shutdown::Shutdown;
+
+/// Pause between `accept` polls when no client is waiting.
+const ACCEPT_POLL: Duration = Duration::from_millis(20);
+/// Pause after an `accept` error, to avoid spinning when descriptors run out.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Settings for the SOCKS5 listener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// Address to bind. Must be loopback.
+    pub listen: SocketAddr,
+    /// Maximum simultaneous connections. At least 1.
+    pub max_connections: usize,
+    /// Time allowed for the greeting and the request.
+    pub handshake_timeout: Duration,
+    /// Time a relayed connection may stay idle.
+    pub idle_timeout: Duration,
+}
+
+impl ServerConfig {
+    fn validate(&self) -> Result<(), NetError> {
+        if !self.listen.ip().is_loopback() {
+            return Err(NetError::InvalidConfig(
+                "listen address must be loopback; public listeners are not supported",
+            ));
+        }
+        if self.max_connections == 0 {
+            return Err(NetError::InvalidConfig(
+                "max_connections must be at least 1",
+            ));
+        }
+        if self.handshake_timeout.is_zero() || self.idle_timeout.is_zero() {
+            return Err(NetError::InvalidConfig("timeouts must be non-zero"));
+        }
+        Ok(())
+    }
+}
+
+/// A bound SOCKS5 listener, ready to serve.
+pub struct Socks5Server {
+    listener: TcpListener,
+    config: ServerConfig,
+    engine: OutboundEngine,
+}
+
+impl Socks5Server {
+    /// Validates the settings and binds the listener.
+    ///
+    /// Binding happens here, so a successful return means the port is held.
+    pub fn bind(config: ServerConfig, engine: OutboundEngine) -> Result<Self, NetError> {
+        config.validate()?;
+        let listener = TcpListener::bind(config.listen).map_err(|error| NetError::Bind {
+            addr: config.listen,
+            kind: error.kind(),
+        })?;
+        Ok(Self {
+            listener,
+            config,
+            engine,
+        })
+    }
+
+    /// The address actually bound. This differs from the request when port 0
+    /// was requested.
+    pub fn local_addr(&self) -> Result<SocketAddr, NetError> {
+        self.listener
+            .local_addr()
+            .map_err(|error| NetError::Setup(error.kind()))
+    }
+
+    /// Serves clients until `shutdown` is requested, then waits for every
+    /// connection to finish. Events are delivered to `on_event` from this
+    /// thread only.
+    pub fn serve(self, shutdown: &Shutdown, mut on_event: impl FnMut(Event)) -> ServeSummary {
+        let mut summary = ServeSummary::default();
+
+        if let Err(error) = self.listener.set_nonblocking(true) {
+            on_event(Event::AcceptFailed { kind: error.kind() });
+            on_event(Event::Stopped { summary });
+            return summary;
+        }
+
+        let (sender, receiver) = mpsc::channel::<Event>();
+        let active = AtomicUsize::new(0);
+        let context = Context {
+            engine: Arc::new(self.engine),
+            handshake_timeout: self.config.handshake_timeout,
+            idle_timeout: self.config.idle_timeout,
+            shutdown: shutdown.clone(),
+        };
+        let context = &context;
+        let listener = &self.listener;
+        let max_connections = self.config.max_connections;
+        let mut next_id: u64 = 0;
+
+        thread::scope(|scope| loop {
+            for event in receiver.try_iter() {
+                on_event(event);
+            }
+            if shutdown.is_requested() {
+                break;
+            }
+            match listener.accept() {
+                Ok((stream, _peer)) => {
+                    next_id += 1;
+                    let id = next_id;
+                    if active.load(Ordering::SeqCst) >= max_connections {
+                        summary.rejected += 1;
+                        drop(stream);
+                        on_event(Event::ConnectionRejected { id });
+                        continue;
+                    }
+                    if stream.set_nonblocking(false).is_err() {
+                        drop(stream);
+                        on_event(Event::HandshakeFailed {
+                            id,
+                            reason: HandshakeFailure::IoError,
+                        });
+                        continue;
+                    }
+                    summary.accepted += 1;
+                    active.fetch_add(1, Ordering::SeqCst);
+                    on_event(Event::ConnectionOpened { id });
+
+                    let guard = ActiveGuard(&active);
+                    let sender = sender.clone();
+                    scope.spawn(move || {
+                        let _guard = guard;
+                        handler::handle(stream, id, context, &sender);
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(ACCEPT_POLL);
+                }
+                Err(error) => {
+                    on_event(Event::AcceptFailed { kind: error.kind() });
+                    thread::sleep(ACCEPT_BACKOFF);
+                }
+            }
+        });
+
+        // Every connection thread has finished, so no more events can arrive.
+        drop(sender);
+        for event in receiver.try_iter() {
+            on_event(event);
+        }
+        on_event(Event::Stopped { summary });
+        summary
+    }
+}
+
+/// Decrements the active-connection count when a handler finishes, even if
+/// the handler panics.
+struct ActiveGuard<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}

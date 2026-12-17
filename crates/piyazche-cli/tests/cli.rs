@@ -13,6 +13,7 @@ const OK: i32 = 0;
 const USAGE: i32 = 2;
 const CONFIG: i32 = 3;
 const NOT_IMPLEMENTED: i32 = 4;
+const UNAVAILABLE: i32 = 5;
 
 struct Scratch {
     dir: PathBuf,
@@ -74,7 +75,7 @@ fn with_version(body: &str) -> String {
 }
 
 #[test]
-fn help_lists_every_command_and_marks_run_unimplemented() {
+fn help_lists_every_command_and_states_the_run_exit_codes() {
     let output = piyazche(&["--help"]);
     assert_eq!(code(&output), OK);
     let text = stdout(&output);
@@ -84,7 +85,7 @@ fn help_lists_every_command_and_marks_run_unimplemented() {
         "check",
         "run",
         "diagnostics",
-        "NOT IMPLEMENTED",
+        "inbound.socks5",
         "EXIT CODES",
     ] {
         assert!(text.contains(needle), "help is missing `{needle}`:\n{text}");
@@ -210,13 +211,18 @@ fn unsupported_schema_version_is_rejected_before_anything_runs() {
 }
 
 #[test]
-fn run_is_not_implemented_and_never_reports_success() {
+fn run_without_an_enabled_inbound_service_starts_nothing_and_exits_5() {
     let scratch = Scratch::new("run");
-    let path = scratch.file("example.toml", EXAMPLE);
+    let path = scratch.file("example.toml", &with_version(""));
     let output = piyazche(&["run", "--config", path_str(&path)]);
-    assert_eq!(code(&output), NOT_IMPLEMENTED);
-    assert!(stdout(&output).is_empty());
-    assert!(stderr(&output).contains("not implemented yet"));
+    assert_eq!(code(&output), UNAVAILABLE);
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("no inbound service is enabled"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!stderr(&output).contains("listening"));
 }
 
 #[test]
@@ -242,7 +248,8 @@ fn status_defaults_show_every_module_disabled() {
         "strategies.sni (strategy): disabled",
         "strategies.segmentation (strategy): disabled",
         "strategies.padding (strategy): disabled",
-        "runtime: not implemented yet",
+        "inbound.socks5: disabled",
+        "outbound: direct TCP only",
     ] {
         assert!(text.contains(line), "missing `{line}` in:\n{text}");
     }
@@ -262,7 +269,13 @@ fn status_json_lists_modules_with_stable_keys() {
         "{text}"
     );
     assert!(text.contains("\"state\":\"disabled\""), "{text}");
-    assert!(text.contains("\"runtime\":\"not_implemented\""), "{text}");
+    assert!(
+        text.contains(
+            "\"inbound_socks5\":{\"enabled\":false,\"listen_addr\":\"127.0.0.1\",\"port\":1080}"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("\"outbound\":\"direct_tcp\""), "{text}");
 }
 
 #[test]
@@ -302,7 +315,12 @@ fn check_fails_with_not_implemented_when_a_module_is_enabled() {
 #[test]
 fn check_passes_for_disabled_modules_but_says_no_runtime_checks_ran() {
     let scratch = Scratch::new("check-ok");
-    let path = scratch.file("example.toml", EXAMPLE);
+    // The listener is disabled explicitly, so no bind test is made. The
+    // example file enables it and is covered by the run_socks5 tests.
+    let path = scratch.file(
+        "disabled.toml",
+        &with_version("[inbound.socks5]\nenabled = false\n"),
+    );
     let output = piyazche(&["check", "--config", path_str(&path)]);
     assert_eq!(code(&output), OK);
     let text = stdout(&output);

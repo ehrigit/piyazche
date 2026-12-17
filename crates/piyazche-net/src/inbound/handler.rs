@@ -1,0 +1,223 @@
+//! Handles one client connection: handshake, connect, relay.
+//!
+//! The handler reports only through events, and never writes logs itself.
+//! Every path ends with exactly one terminal event for the connection.
+
+use std::io::{self, Read};
+use std::net::TcpStream;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::socks5::{
+    self, Address, ProtocolError, Reply, CMD_CONNECT, METHOD_NO_ACCEPTABLE, METHOD_NO_AUTH,
+};
+use crate::event::{ConnectionSummary, Event, HandshakeFailure};
+use crate::outbound::{relay, ConnectFailure, Destination, Host, OutboundEngine};
+use crate::shutdown::Shutdown;
+
+/// How often a blocked handshake read wakes to check for shutdown.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Shared, read-only settings for every connection thread.
+pub(crate) struct Context {
+    pub(crate) engine: Arc<OutboundEngine>,
+    pub(crate) handshake_timeout: Duration,
+    pub(crate) idle_timeout: Duration,
+    pub(crate) shutdown: Shutdown,
+}
+
+/// Reads from a socket until a deadline, polling for shutdown.
+struct Deadline<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+    shutdown: &'a Shutdown,
+}
+
+impl Read for Deadline<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.shutdown.is_requested() {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "shutdown requested",
+                ));
+            }
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "handshake timed out",
+                ));
+            }
+            let slice = (self.deadline - now).min(POLL_INTERVAL);
+            self.stream.set_read_timeout(Some(slice))?;
+            let mut reader: &TcpStream = self.stream;
+            match reader.read(buffer) {
+                Ok(n) => return Ok(n),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// Serves one client. Returns when the connection has ended.
+pub(crate) fn handle(client: TcpStream, id: u64, context: &Context, events: &Sender<Event>) {
+    let started = Instant::now();
+    let _ = client.set_nodelay(true);
+
+    let destination = match handshake(&client, context) {
+        Ok(target) => target,
+        Err(failure) => {
+            let _ = events.send(Event::HandshakeFailed {
+                id,
+                reason: failure.reason,
+            });
+            if let Some(reply) = failure.reply {
+                let _ = socks5::write_reply(&mut &client, reply, socks5::unspecified_address());
+            }
+            return;
+        }
+    };
+
+    let upstream = match context.engine.connect(&destination) {
+        Ok(stream) => stream,
+        Err(reason) => {
+            let _ = socks5::write_reply(
+                &mut &client,
+                reply_for_connect_failure(&reason),
+                socks5::unspecified_address(),
+            );
+            let _ = events.send(Event::ConnectFailed { id, reason });
+            return;
+        }
+    };
+
+    let bound = upstream
+        .local_addr()
+        .unwrap_or_else(|_| socks5::unspecified_address());
+    if socks5::write_reply(&mut &client, Reply::Succeeded, bound).is_err() {
+        let _ = events.send(Event::ConnectionClosed {
+            id,
+            summary: ConnectionSummary {
+                bytes_up: 0,
+                bytes_down: 0,
+                duration: started.elapsed(),
+                end: crate::event::EndReason::Error,
+            },
+        });
+        return;
+    }
+
+    let outcome = relay(client, upstream, context.idle_timeout, &context.shutdown);
+    let _ = events.send(Event::ConnectionClosed {
+        id,
+        summary: ConnectionSummary {
+            bytes_up: outcome.bytes_up,
+            bytes_down: outcome.bytes_down,
+            duration: started.elapsed(),
+            end: outcome.end,
+        },
+    });
+}
+
+/// A handshake that ended without a connection, with the reply to send.
+struct HandshakeError {
+    reason: HandshakeFailure,
+    /// `None` when the client is gone or the protocol is not SOCKS5.
+    reply: Option<Reply>,
+}
+
+fn handshake(client: &TcpStream, context: &Context) -> Result<Destination, HandshakeError> {
+    let deadline = Instant::now() + context.handshake_timeout;
+    let mut reader = Deadline {
+        stream: client,
+        deadline,
+        shutdown: &context.shutdown,
+    };
+
+    let methods = socks5::read_greeting(&mut reader).map_err(|error| classify(&error, None))?;
+    let method = if methods.contains(&METHOD_NO_AUTH) {
+        METHOD_NO_AUTH
+    } else {
+        METHOD_NO_ACCEPTABLE
+    };
+    socks5::write_method_choice(&mut &*client, method).map_err(|_| HandshakeError {
+        reason: HandshakeFailure::IoError,
+        reply: None,
+    })?;
+    if method == METHOD_NO_ACCEPTABLE {
+        return Err(HandshakeError {
+            reason: HandshakeFailure::NoAcceptableMethod,
+            reply: None,
+        });
+    }
+
+    let request = socks5::read_request(&mut reader)
+        .map_err(|error| classify(&error, Some(Reply::GeneralFailure)))?;
+    if request.command != CMD_CONNECT {
+        return Err(HandshakeError {
+            reason: HandshakeFailure::UnsupportedCommand,
+            reply: Some(Reply::CommandNotSupported),
+        });
+    }
+
+    let host = match request.address {
+        Address::Ip(ip) => Host::Ip(ip),
+        Address::Domain(name) => Host::Domain(name),
+    };
+    Ok(Destination {
+        host,
+        port: request.port,
+    })
+}
+
+/// Maps a parse failure to a reason, plus a reply where the protocol allows one.
+fn classify(error: &ProtocolError, reply_for_malformed: Option<Reply>) -> HandshakeError {
+    match error {
+        ProtocolError::VersionMismatch(_) => HandshakeError {
+            reason: HandshakeFailure::VersionMismatch,
+            reply: None,
+        },
+        ProtocolError::UnsupportedAddressType => HandshakeError {
+            reason: HandshakeFailure::UnsupportedAddressType,
+            reply: Some(Reply::AddressTypeNotSupported),
+        },
+        ProtocolError::Malformed(_) => HandshakeError {
+            reason: HandshakeFailure::Malformed,
+            reply: reply_for_malformed,
+        },
+        ProtocolError::Io(io_error) => {
+            let reason = match io_error.kind() {
+                io::ErrorKind::UnexpectedEof => HandshakeFailure::Truncated,
+                io::ErrorKind::TimedOut => HandshakeFailure::Timeout,
+                io::ErrorKind::ConnectionAborted => HandshakeFailure::Shutdown,
+                _ => HandshakeFailure::IoError,
+            };
+            HandshakeError {
+                reason,
+                reply: None,
+            }
+        }
+    }
+}
+
+/// Maps an outbound failure to the reply code a SOCKS5 client expects.
+fn reply_for_connect_failure(reason: &ConnectFailure) -> Reply {
+    match reason {
+        ConnectFailure::Refused => Reply::ConnectionRefused,
+        ConnectFailure::NetworkUnreachable => Reply::NetworkUnreachable,
+        ConnectFailure::HostUnreachable
+        | ConnectFailure::Timeout
+        | ConnectFailure::ResolutionFailed => Reply::HostUnreachable,
+        ConnectFailure::Coordination(_) => Reply::NotAllowed,
+        ConnectFailure::Failed => Reply::GeneralFailure,
+    }
+}

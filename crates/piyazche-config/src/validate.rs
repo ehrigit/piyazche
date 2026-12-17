@@ -4,14 +4,16 @@
 //! checks the rules that need the whole configuration, and it re-checks ranges
 //! so programmatically built configurations are held to the same standard.
 
+use std::net::IpAddr;
 use std::path::Path;
 
 use piyazche_core::ModuleId;
 
 use crate::error::{ConfigError, ConfigErrorKind};
 use crate::model::{
-    Config, Diagnostics, Endpoint, Health, PaddingConfig, Paths, SegmentationConfig, Selection,
-    SelectionMode, Strategies, TransportConfig, Transports, CONFIG_VERSION,
+    Config, Diagnostics, Endpoint, Health, Inbound, Outbound, PaddingConfig, Paths,
+    SegmentationConfig, Selection, SelectionMode, Strategies, TransportConfig, Transports,
+    CONFIG_VERSION,
 };
 use crate::section::Bounds;
 
@@ -29,6 +31,11 @@ pub(crate) mod limits {
     pub(crate) const PADDING_MAX_BYTES: Bounds = Bounds::new(0, 65_536);
     pub(crate) const PADDING_OVERHEAD_PERCENT: Bounds = Bounds::new(0, 100);
     pub(crate) const MAX_EVENTS: Bounds = Bounds::new(1, 10_000);
+    pub(crate) const SOCKS5_PORT: Bounds = Bounds::new(1, 65_535);
+    pub(crate) const SOCKS5_CONNECTIONS: Bounds = Bounds::new(1, 1_024);
+    pub(crate) const SOCKS5_HANDSHAKE_MS: Bounds = Bounds::new(100, 60_000);
+    pub(crate) const SOCKS5_IDLE_SECS: Bounds = Bounds::new(10, 3_600);
+    pub(crate) const OUTBOUND_CONNECT_MS: Bounds = Bounds::new(100, 60_000);
 
     pub(crate) const MAX_ENDPOINTS: usize = 64;
     pub(crate) const MAX_ID_LEN: usize = 64;
@@ -52,6 +59,8 @@ impl Config {
             )
             .for_key("config_version"));
         }
+        validate_inbound(&self.inbound)?;
+        validate_outbound(&self.outbound)?;
         validate_health(&self.health)?;
         validate_paths(&self.paths)?;
         validate_endpoints(&self.endpoints)?;
@@ -83,6 +92,53 @@ fn check_range(key: &str, value: u32, bounds: Bounds) -> Result<(), ConfigError>
             ),
         ))
     }
+}
+
+/// Accepts only loopback addresses: `127.0.0.0/8` and `::1`.
+pub(crate) fn is_loopback(addr: IpAddr) -> bool {
+    match addr {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+fn validate_inbound(inbound: &Inbound) -> Result<(), ConfigError> {
+    let s = &inbound.socks5;
+    if !is_loopback(s.listen_addr) {
+        return Err(invalid(
+            "inbound.socks5.listen_addr",
+            "must be a loopback address (127.0.0.0/8 or ::1); public listeners are not supported",
+        ));
+    }
+    check_range(
+        "inbound.socks5.port",
+        u32::from(s.port),
+        limits::SOCKS5_PORT,
+    )?;
+    check_range(
+        "inbound.socks5.max_connections",
+        s.max_connections,
+        limits::SOCKS5_CONNECTIONS,
+    )?;
+    check_range(
+        "inbound.socks5.handshake_timeout_ms",
+        s.handshake_timeout_ms,
+        limits::SOCKS5_HANDSHAKE_MS,
+    )?;
+    check_range(
+        "inbound.socks5.idle_timeout_secs",
+        s.idle_timeout_secs,
+        limits::SOCKS5_IDLE_SECS,
+    )?;
+    Ok(())
+}
+
+fn validate_outbound(outbound: &Outbound) -> Result<(), ConfigError> {
+    check_range(
+        "outbound.connect_timeout_ms",
+        outbound.connect_timeout_ms,
+        limits::OUTBOUND_CONNECT_MS,
+    )
 }
 
 fn validate_health(health: &Health) -> Result<(), ConfigError> {

@@ -1,5 +1,7 @@
 //! Typed configuration model. Defaults are defined once, in [`Default`].
 
+use std::net::IpAddr;
+
 use piyazche_core::{LogFormat, LogLevel};
 
 /// The only configuration schema version this build understands.
@@ -16,6 +18,8 @@ pub struct Config {
     pub logging: Logging,
     pub health: Health,
     pub paths: Paths,
+    pub inbound: Inbound,
+    pub outbound: Outbound,
     pub endpoints: Vec<Endpoint>,
     pub selection: Selection,
     pub transports: Transports,
@@ -43,6 +47,39 @@ pub struct Health {
     pub failure_threshold: u32,
     /// Time an unhealthy path is excluded from selection, in seconds.
     pub cooldown_secs: u32,
+}
+
+/// `[inbound]`: local services that accept connections from applications.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inbound {
+    pub socks5: Socks5,
+}
+
+/// `[inbound.socks5]`: local SOCKS5 listener (RFC 1928, no authentication).
+///
+/// The listener is loopback-only. Non-loopback addresses are rejected because
+/// this build offers no authentication.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Socks5 {
+    /// Whether `piyazche run` starts the listener.
+    pub enabled: bool,
+    /// Loopback IP literal: `127.0.0.0/8` or `::1`.
+    pub listen_addr: IpAddr,
+    /// TCP port, 1..=65535.
+    pub port: u16,
+    /// Maximum simultaneous client connections.
+    pub max_connections: u32,
+    /// Time allowed for the greeting and request, in milliseconds.
+    pub handshake_timeout_ms: u32,
+    /// Time a relayed connection may stay without traffic, in seconds.
+    pub idle_timeout_secs: u32,
+}
+
+/// `[outbound]`: how piyazche connects to destinations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outbound {
+    /// Upper bound for one outbound connect attempt, in milliseconds.
+    pub connect_timeout_ms: u32,
 }
 
 /// `[paths]`. Reserved; not used by Phase 1 behaviour.
@@ -206,6 +243,19 @@ impl Default for Config {
                 cooldown_secs: 30,
             },
             paths: Paths::default(),
+            inbound: Inbound {
+                socks5: Socks5 {
+                    enabled: false,
+                    listen_addr: IpAddr::from([127, 0, 0, 1]),
+                    port: 1080,
+                    max_connections: 64,
+                    handshake_timeout_ms: 10_000,
+                    idle_timeout_secs: 300,
+                },
+            },
+            outbound: Outbound {
+                connect_timeout_ms: 10_000,
+            },
             endpoints: Vec::new(),
             selection: Selection {
                 mode: SelectionMode::Auto,
@@ -261,6 +311,12 @@ impl Default for PaddingConfig {
 impl Default for Strategies {
     fn default() -> Self {
         Config::default().strategies
+    }
+}
+
+impl Default for Socks5 {
+    fn default() -> Self {
+        Config::default().inbound.socks5
     }
 }
 

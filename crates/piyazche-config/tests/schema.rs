@@ -68,6 +68,9 @@ fn example_configuration_validates_and_matches_documented_defaults() {
     assert!(!config.strategies.segmentation.enabled);
     assert!(!config.strategies.padding.enabled);
     assert_eq!(config.strategies.padding.max_overhead_percent, 10);
+    assert!(!config.inbound.socks5.enabled);
+    assert_eq!(config.inbound.socks5.listen_addr.to_string(), "127.0.0.1");
+    assert_eq!(config.inbound.socks5.port, 1080);
 }
 
 #[test]
@@ -540,6 +543,218 @@ fn programmatic_configs_are_held_to_the_same_rules() {
         config.validate().unwrap_err().kind(),
         ConfigErrorKind::UnsupportedVersion
     );
+}
+
+// ---- inbound.socks5 and outbound (Phase 2) ----
+
+#[test]
+fn socks5_listener_is_disabled_and_loopback_by_default() {
+    let config = Config::parse_str("config_version = 1\n").unwrap();
+    assert!(!config.inbound.socks5.enabled);
+    assert_eq!(config.inbound.socks5.listen_addr.to_string(), "127.0.0.1");
+    assert_eq!(config.inbound.socks5.port, 1080);
+    assert_eq!(config.inbound.socks5.max_connections, 64);
+    assert_eq!(config.outbound.connect_timeout_ms, 10_000);
+}
+
+#[test]
+fn valid_socks5_section_is_parsed_in_full() {
+    let config = Config::parse_str(&with_version(
+        "[inbound.socks5]\nenabled = true\nlisten_addr = \"::1\"\nport = 9050\nmax_connections = 8\nhandshake_timeout_ms = 2000\nidle_timeout_secs = 60\n[outbound]\nconnect_timeout_ms = 1500\n",
+    ))
+    .unwrap();
+    let s = &config.inbound.socks5;
+    assert!(s.enabled);
+    assert_eq!(s.listen_addr.to_string(), "::1");
+    assert_eq!(s.port, 9050);
+    assert_eq!(s.max_connections, 8);
+    assert_eq!(s.handshake_timeout_ms, 2000);
+    assert_eq!(s.idle_timeout_secs, 60);
+    assert_eq!(config.outbound.connect_timeout_ms, 1500);
+}
+
+#[test]
+fn loopback_addresses_are_accepted_in_both_families() {
+    for addr in ["127.0.0.1", "127.8.9.10", "::1"] {
+        let text = with_version(&format!("[inbound.socks5]\nlisten_addr = \"{addr}\"\n"));
+        Config::parse_str(&text).unwrap_or_else(|e| panic!("{addr} rejected: {e}"));
+    }
+}
+
+#[test]
+fn public_and_unspecified_listen_addresses_are_refused() {
+    for addr in [
+        "0.0.0.0",
+        "192.168.1.10",
+        "10.0.0.1",
+        "::",
+        "2001:db8::1",
+        "8.8.8.8",
+    ] {
+        let text = with_version(&format!(
+            "[inbound.socks5]\nenabled = true\nlisten_addr = \"{addr}\"\n"
+        ));
+        assert_error(
+            &text,
+            ConfigErrorKind::InvalidValue,
+            "inbound.socks5.listen_addr",
+        );
+    }
+}
+
+#[test]
+fn listen_address_must_be_an_ip_literal_and_is_not_echoed() {
+    for value in [
+        "localhost",
+        "example.com",
+        "127.0.0.1:1080",
+        "not an address",
+    ] {
+        let text = with_version(&format!("[inbound.socks5]\nlisten_addr = \"{value}\"\n"));
+        let error = expect_error(&text);
+        assert_eq!(error.kind(), ConfigErrorKind::InvalidValue, "{value}");
+        assert_eq!(error.key(), Some("inbound.socks5.listen_addr"));
+        assert!(!error.to_string().contains(value), "value echoed: {error}");
+    }
+}
+
+#[test]
+fn socks5_port_must_be_a_valid_tcp_port() {
+    assert_error(
+        &with_version("[inbound.socks5]\nport = 0\n"),
+        ConfigErrorKind::InvalidValue,
+        "inbound.socks5.port",
+    );
+    assert_error(
+        &with_version("[inbound.socks5]\nport = 65536\n"),
+        ConfigErrorKind::InvalidValue,
+        "inbound.socks5.port",
+    );
+    assert_error(
+        &with_version("[inbound.socks5]\nport = -1\n"),
+        ConfigErrorKind::InvalidValue,
+        "inbound.socks5.port",
+    );
+    Config::parse_str(&with_version("[inbound.socks5]\nport = 65535\n")).unwrap();
+    Config::parse_str(&with_version("[inbound.socks5]\nport = 1\n")).unwrap();
+}
+
+#[test]
+fn socks5_numeric_limits_are_enforced() {
+    let cases = [
+        ("max_connections = 0", "inbound.socks5.max_connections"),
+        ("max_connections = 1025", "inbound.socks5.max_connections"),
+        (
+            "handshake_timeout_ms = 99",
+            "inbound.socks5.handshake_timeout_ms",
+        ),
+        (
+            "handshake_timeout_ms = 60001",
+            "inbound.socks5.handshake_timeout_ms",
+        ),
+        ("idle_timeout_secs = 9", "inbound.socks5.idle_timeout_secs"),
+        (
+            "idle_timeout_secs = 3601",
+            "inbound.socks5.idle_timeout_secs",
+        ),
+    ];
+    for (line, key) in cases {
+        assert_error(
+            &with_version(&format!("[inbound.socks5]\n{line}\n")),
+            ConfigErrorKind::InvalidValue,
+            key,
+        );
+    }
+}
+
+#[test]
+fn outbound_connect_timeout_is_bounded() {
+    assert_error(
+        &with_version("[outbound]\nconnect_timeout_ms = 50\n"),
+        ConfigErrorKind::InvalidValue,
+        "outbound.connect_timeout_ms",
+    );
+    assert_error(
+        &with_version("[outbound]\nconnect_timeout_ms = 60001\n"),
+        ConfigErrorKind::InvalidValue,
+        "outbound.connect_timeout_ms",
+    );
+}
+
+#[test]
+fn unknown_inbound_and_outbound_fields_are_rejected() {
+    assert_error(
+        &with_version("[inbound.socks5]\nlisten_port = 1080\n"),
+        ConfigErrorKind::UnknownField,
+        "inbound.socks5.listen_port",
+    );
+    assert_error(
+        &with_version("[inbound.http]\nenabled = true\n"),
+        ConfigErrorKind::UnknownField,
+        "inbound.http",
+    );
+    assert_error(
+        &with_version("[inbound]\nsocks4 = true\n"),
+        ConfigErrorKind::UnknownField,
+        "inbound.socks4",
+    );
+    assert_error(
+        &with_version("[outbound]\nretries = 3\n"),
+        ConfigErrorKind::UnknownField,
+        "outbound.retries",
+    );
+}
+
+#[test]
+fn wrong_types_for_socks5_settings_are_rejected() {
+    assert_error(
+        &with_version("[inbound.socks5]\nenabled = \"yes\"\n"),
+        ConfigErrorKind::InvalidValue,
+        "inbound.socks5.enabled",
+    );
+    assert_error(
+        &with_version("[inbound.socks5]\nport = \"1080\"\n"),
+        ConfigErrorKind::InvalidValue,
+        "inbound.socks5.port",
+    );
+}
+
+#[test]
+fn phase_one_configuration_files_still_load_unchanged() {
+    // A file written for Phase 1 must produce the same model in Phase 2,
+    // with the new section taking its defaults.
+    let phase_one = r#"config_version = 1
+
+[logging]
+level = "debug"
+format = "json"
+
+[transports.webtunnel]
+enabled = false
+
+[[endpoints]]
+id = "primary"
+host = "relay.example.net"
+port = 443
+
+[selection]
+mode = "auto"
+"#;
+    let config = Config::parse_str(phase_one).expect("Phase 1 file must still validate");
+    assert_eq!(config.logging.level, LogLevel::Debug);
+    assert_eq!(config.endpoints.len(), 1);
+    assert!(!config.inbound.socks5.enabled);
+    assert_eq!(config.inbound.socks5.port, 1080);
+}
+
+#[test]
+fn programmatic_socks5_config_is_held_to_the_same_loopback_rule() {
+    let mut config = Config::default();
+    config.inbound.socks5.listen_addr = "0.0.0.0".parse().unwrap();
+    let error = config
+        .validate()
+        .expect_err("public listener must be refused");
+    assert_eq!(error.key(), Some("inbound.socks5.listen_addr"));
 }
 
 fn scratch_dir(name: &str) -> PathBuf {

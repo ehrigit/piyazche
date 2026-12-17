@@ -7,8 +7,9 @@
 # documentation-range addresses (RFC 5737). Real bridge lines, tokens, and
 # private keys must never be placed in a checked-in file. See docs/configuration.md.
 #
-# Phase 1 validates these settings but does not act on most of them.
-# Sections marked "reserved" are checked and stored for later phases.
+# Phase 2: `[inbound.socks5]` starts a local SOCKS5 listener on loopback when
+# enabled, and connects directly over TCP. Other sections marked "reserved" are
+# checked and stored for later phases and have no effect yet.
 
 config_version = 1
 
@@ -17,6 +18,20 @@ config_version = 1
 level = "info"
 # text | json
 format = "text"
+
+# Local SOCKS5 listener. Applications that speak SOCKS5 connect here.
+# Loopback only: public addresses are refused because there is no authentication.
+[inbound.socks5]
+enabled = false                # true starts the listener in `run`; false starts nothing
+listen_addr = "127.0.0.1"      # loopback IP literal: 127.0.0.0/8 or ::1
+port = 1080                    # 1..=65535
+max_connections = 64           # 1..=1024 simultaneous clients
+handshake_timeout_ms = 10000   # 100..=60000 for greeting and request
+idle_timeout_secs = 300        # 10..=3600 without traffic before a relay closes
+
+# Outbound connections are direct TCP in this phase.
+[outbound]
+connect_timeout_ms = 10000     # 100..=60000 for name lookup and connect together
 
 [health]                       # reserved for the Phase 2 health engine
 connect_timeout_ms = 3000      # 100..=60000; must be below probe_interval_secs * 1000
@@ -28,7 +43,8 @@ cooldown_secs = 30             # 0..=3600
 [paths]                        # reserved
 # state_dir = "/absolute/path/to/state"   # must be absolute when set
 
-# Directly configured destinations. Probing them arrives in Phase 2.
+# Directly configured destinations. Not used by the Phase 2 direct engine;
+# probing and selecting among them arrives later.
 [[endpoints]]
 id = "example-direct"          # 1-64 ASCII letters, digits, '-' or '_'; "webtunnel" and "snowflake" are reserved
 host = "192.0.2.10"            # host name or IP literal; never printed by diagnostics

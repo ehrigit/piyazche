@@ -4,8 +4,12 @@
 //! happens. No command opens a socket, spawns a process, or reads a transport
 //! executable in this build.
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use piyazche_config::{Config, ConfigError};
 use piyazche_core::{
@@ -15,6 +19,11 @@ use piyazche_diagnostics::{
     now_rfc3339_utc, ConfigStatus, ConfigSummary, DiagnosticReport, EventSink, Json, ModuleSummary,
     Platform, SelectionSummary,
 };
+use piyazche_net::coordination::{self, DirectOnly};
+use piyazche_net::health::{self, ListenerCheck};
+use piyazche_net::inbound::{ServerConfig, Socks5Server};
+use piyazche_net::outbound::OutboundEngine;
+use piyazche_net::{Event, Shutdown};
 
 use crate::args::{Command, Invocation, OutputFormat};
 
@@ -23,16 +32,17 @@ const DEFAULT_EVENT_CAPACITY: usize = 256;
 
 /// Limitations that every report and status output states explicitly.
 pub(crate) const LIMITATIONS: &[&str] = &[
-    "Phase 1 build: configuration, CLI, and diagnostics only; no network connections are made.",
-    "Path selection and health probing are not implemented yet (planned for Phase 2).",
+    "Phase 2 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
+    "Direct TCP is not circumvention. Transports, traffic strategies, and path selection are not implemented.",
     "WebTunnel and Snowflake transports are not implemented; enabling them is reported, never simulated.",
     "SNI, segmentation, and padding strategies are not implemented.",
+    "Endpoint health probing is not implemented; check bind-tests the local listener only.",
     "Only Linux x86_64 is a verified target; Linux aarch64 and Termux are not verified.",
     "Diagnostics stay local; nothing is uploaded.",
 ];
 
-/// Message for the command that cannot run yet.
-const RUN_NOT_IMPLEMENTED: &str = "run: not implemented yet. The baseline connection engine arrives in Phase 2; no connections were made.";
+/// Shown once the listener is up: how to stop it.
+const STOP_HINT: &str = "stop: close standard input (Ctrl-D in a terminal) for a graceful shutdown; Ctrl-C ends the process immediately without draining connections";
 
 /// Result of loading configuration.
 struct Loaded {
@@ -163,7 +173,12 @@ fn write_line<W: Write>(w: &mut W, line: &str) {
 }
 
 /// Runs one invocation and returns its exit code.
-pub(crate) fn execute<O: Write, E: Write>(invocation: &Invocation, out: &mut O, err: &mut E) -> u8 {
+pub(crate) fn execute<I: Read + Send + 'static, O: Write, E: Write>(
+    invocation: &Invocation,
+    input: I,
+    out: &mut O,
+    err: &mut E,
+) -> u8 {
     let mut sink = EventSink::new(
         piyazche_diagnostics::new_run_id(),
         LogLevel::Info,
@@ -205,7 +220,7 @@ pub(crate) fn execute<O: Write, E: Write>(invocation: &Invocation, out: &mut O, 
         Command::ConfigValidate => config_validate(invocation, &loaded, out, &mut sink),
         Command::Status => status(invocation, &loaded, out, &mut sink),
         Command::Check => check(invocation, &loaded, out, &mut sink),
-        Command::Run => run(&loaded, &mut sink),
+        Command::Run => run(&loaded, input, out, &mut sink),
         Command::Diagnostics => diagnostics(invocation, &loaded, out, &mut sink),
     };
 
@@ -344,9 +359,14 @@ fn status<O: Write, E: Write>(
                     ),
                 );
             }
+            write_line(out, &inbound_summary_text(config));
             write_line(
                 out,
-                "runtime: not implemented yet (baseline engine is Phase 2); no connections are made",
+                "outbound: direct TCP only (inbound SOCKS5 traffic is forwarded to its destination)",
+            );
+            write_line(
+                out,
+                "runtime: `run` starts the listener only when inbound.socks5.enabled = true; status binds nothing",
             );
         }
         OutputFormat::Json => {
@@ -380,7 +400,8 @@ fn status<O: Write, E: Write>(
                     "modules",
                     Json::Array(modules.iter().map(module_json).collect()),
                 ),
-                ("runtime", Json::Str("not_implemented".into())),
+                ("inbound_socks5", socks5_json(config)),
+                ("outbound", Json::Str("direct_tcp".into())),
             ]);
             write_line(out, &json.render());
         }
@@ -398,6 +419,28 @@ fn module_json(module: &ModuleSummary) -> Json {
     ])
 }
 
+fn socks5_json(config: &Config) -> Json {
+    let s = &config.inbound.socks5;
+    Json::object([
+        ("enabled", Json::Bool(s.enabled)),
+        ("listen_addr", Json::Str(s.listen_addr.to_string())),
+        ("port", Json::Int(i64::from(s.port))),
+    ])
+}
+
+fn inbound_summary_text(config: &Config) -> String {
+    let s = &config.inbound.socks5;
+    if s.enabled {
+        format!(
+            "inbound.socks5: enabled on {} (max_connections {})",
+            SocketAddr::new(s.listen_addr, s.port),
+            s.max_connections
+        )
+    } else {
+        "inbound.socks5: disabled (no listener; `run` will not start one)".to_string()
+    }
+}
+
 fn check<O: Write, E: Write>(
     invocation: &Invocation,
     loaded: &Loaded,
@@ -410,20 +453,56 @@ fn check<O: Write, E: Write>(
     };
     let platform = platform();
     let blocked = enabled_modules(config);
-    let (result_code, result) = if blocked.is_empty() {
-        (
-            EXIT_SUCCESS,
-            "ok (configuration valid; no runtime checks were performed)".to_string(),
-        )
+    let socks5 = &config.inbound.socks5;
+
+    // Only the listener bind is tested, and only when it is enabled and nothing
+    // blocks `run`. Nothing is started and no external host is contacted.
+    let listener = if socks5.enabled && blocked.is_empty() {
+        Some(health::check_listener(SocketAddr::new(
+            socks5.listen_addr,
+            socks5.port,
+        )))
     } else {
+        None
+    };
+
+    let (exit, result_key, result) = if !blocked.is_empty() {
         (
             ErrorCategory::NotImplemented.exit_code(),
+            "not_implemented",
             format!(
                 "not implemented ({} enabled module(s) cannot run in this build: {})",
                 blocked.len(),
                 blocked.join(", ")
             ),
         )
+    } else {
+        match &listener {
+            Some(ListenerCheck::BindFailed { addr, kind }) => (
+                ErrorCategory::Unavailable.exit_code(),
+                "unavailable",
+                format!("listener cannot bind {addr}: {kind}"),
+            ),
+            Some(ListenerCheck::Available { addr }) => (
+                EXIT_SUCCESS,
+                "ok",
+                format!(
+                    "ok (configuration valid; listener {addr} can bind; no connections were made)"
+                ),
+            ),
+            None => (
+                EXIT_SUCCESS,
+                "ok",
+                "ok (configuration valid; no runtime checks were performed)".to_string(),
+            ),
+        }
+    };
+
+    let listener_text = match &listener {
+        Some(ListenerCheck::Available { addr }) => format!("bind ok ({addr})"),
+        Some(ListenerCheck::BindFailed { addr, kind }) => format!("bind failed ({addr}: {kind})"),
+        None if socks5.enabled => "not checked (blocked by an enabled module)".to_string(),
+        None => "not checked (disabled)".to_string(),
     };
 
     match invocation.format {
@@ -436,9 +515,10 @@ fn check<O: Write, E: Write>(
                     &format!("module {}: {}", module.config_path, module.state),
                 );
             }
+            write_line(out, &format!("inbound.socks5 listener: {listener_text}"));
             write_line(
                 out,
-                "endpoint connectivity checks: not implemented yet (Phase 2)",
+                "endpoint connectivity checks: not implemented yet; no external requests are made",
             );
             write_line(out, &format!("result: {result}"));
         }
@@ -453,55 +533,213 @@ fn check<O: Write, E: Write>(
                     "enabled_unimplemented_modules",
                     Json::Array(blocked.iter().map(|b| Json::Str((*b).into())).collect()),
                 ),
+                ("inbound_socks5_listener", Json::Str(listener_text)),
                 ("endpoint_checks", Json::Str("not_implemented".into())),
-                (
-                    "result",
-                    Json::Str(
-                        if result_code == EXIT_SUCCESS {
-                            "ok"
-                        } else {
-                            "not_implemented"
-                        }
-                        .into(),
-                    ),
-                ),
+                ("result", Json::Str(result_key.into())),
             ]);
             write_line(out, &json.render());
         }
     }
 
-    if result_code != EXIT_SUCCESS {
+    if !blocked.is_empty() {
         sink.emit(
             LogLevel::Warn,
             "command.not_implemented",
             &[("command", "check"), ("modules", &blocked.join(","))],
         );
     }
-    result_code
+    exit
 }
 
-fn run<E: Write>(loaded: &Loaded, sink: &mut EventSink<E>) -> u8 {
+/// `run`: start the SOCKS5 listener if enabled, otherwise explain why nothing starts.
+fn run<I: Read + Send + 'static, O: Write, E: Write>(
+    loaded: &Loaded,
+    input: I,
+    out: &mut O,
+    sink: &mut EventSink<E>,
+) -> u8 {
     let config = match &loaded.result {
         Ok(config) => config,
         Err(error) => return reject_invalid(loaded, error, sink),
     };
-    let blocked = enabled_modules(config);
-    write_line(sink.writer(), RUN_NOT_IMPLEMENTED);
-    if !blocked.is_empty() {
+
+    // Refuse before anything starts if any transport or strategy is enabled:
+    // running without it would silently change what the user asked for.
+    let enabled = enabled_modules(config);
+    if let Err(piyazche_net::coordination::CoordinationError::NotImplemented { feature }) =
+        coordination::ensure_direct_only(&enabled)
+    {
         write_line(
             sink.writer(),
             &format!(
-                "run: enabled modules cannot run in this build: {}",
-                blocked.join(", ")
+                "run: not implemented: {feature} is enabled but cannot run in this build; nothing was started"
             ),
         );
+        sink.emit(
+            LogLevel::Warn,
+            "command.not_implemented",
+            &[("command", "run"), ("feature", feature)],
+        );
+        return ErrorCategory::NotImplemented.exit_code();
     }
-    sink.emit(
-        LogLevel::Warn,
-        "command.not_implemented",
-        &[("command", "run")],
+
+    if !config.inbound.socks5.enabled {
+        write_line(
+            sink.writer(),
+            "run: no inbound service is enabled (set inbound.socks5.enabled = true to start the local SOCKS5 listener); nothing was started",
+        );
+        sink.emit(LogLevel::Info, "run.no_inbound_service", &[]);
+        return ErrorCategory::Unavailable.exit_code();
+    }
+
+    serve_socks5(config, input, out, sink)
+}
+
+/// Binds the listener, reports the bound address, and serves until shutdown.
+fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
+    config: &Config,
+    input: I,
+    out: &mut O,
+    sink: &mut EventSink<E>,
+) -> u8 {
+    let s = &config.inbound.socks5;
+    let server_config = ServerConfig {
+        listen: SocketAddr::new(s.listen_addr, s.port),
+        max_connections: usize::try_from(s.max_connections).unwrap_or(usize::MAX),
+        handshake_timeout: Duration::from_millis(u64::from(s.handshake_timeout_ms)),
+        idle_timeout: Duration::from_secs(u64::from(s.idle_timeout_secs)),
+    };
+    let engine = OutboundEngine::new(
+        Arc::new(DirectOnly),
+        Duration::from_millis(u64::from(config.outbound.connect_timeout_ms)),
     );
-    ErrorCategory::NotImplemented.exit_code()
+
+    let server = match Socks5Server::bind(server_config, engine) {
+        Ok(server) => server,
+        Err(error) => {
+            let category = error.category();
+            sink.emit(
+                LogLevel::Error,
+                "net.listener_failed",
+                &[("category", category.as_str())],
+            );
+            write_line(
+                sink.writer(),
+                &format!("piyazche: cannot start SOCKS5 listener: {error}"),
+            );
+            return category.exit_code();
+        }
+    };
+    let bound = match server.local_addr() {
+        Ok(addr) => addr,
+        Err(error) => {
+            write_line(
+                sink.writer(),
+                &format!("piyazche: cannot read listener address: {error}"),
+            );
+            return ErrorCategory::Unavailable.exit_code();
+        }
+    };
+
+    // Reported only now that the port is held.
+    write_line(out, &format!("socks5 listening on {bound}"));
+    sink.emit(
+        LogLevel::Info,
+        "net.listening",
+        &[("port", &bound.port().to_string())],
+    );
+    write_line(sink.writer(), STOP_HINT);
+
+    let shutdown = Shutdown::new();
+    if watch_input(input, shutdown.clone()).is_err() {
+        sink.emit(LogLevel::Error, "net.shutdown_watch_failed", &[]);
+        write_line(
+            sink.writer(),
+            "piyazche: cannot watch standard input for shutdown; stopping",
+        );
+        return ErrorCategory::Internal.exit_code();
+    }
+
+    server.serve(&shutdown, |event| record(event, sink));
+    EXIT_SUCCESS
+}
+
+/// Requests shutdown when the input reaches end-of-file.
+///
+/// The watcher thread may outlive the listener if the listener stops for another
+/// reason. It is blocked on input, and the process ends without it.
+fn watch_input<I: Read + Send + 'static>(mut input: I, shutdown: Shutdown) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name("stdin-watch".into())
+        .spawn(move || {
+            let mut buffer = [0u8; 256];
+            loop {
+                match input.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            shutdown.request();
+        })
+        .map(|_| ())
+}
+
+/// Writes one networking event to the log. Addresses, hosts, and payloads never
+/// reach the log: connections are identified only by a per-run number.
+fn record<E: Write>(event: Event, sink: &mut EventSink<E>) {
+    match event {
+        Event::AcceptFailed { kind } => sink.emit(
+            LogLevel::Warn,
+            "net.accept_failed",
+            &[("kind", &kind_name(kind))],
+        ),
+        Event::ConnectionOpened { id } => sink.emit(
+            LogLevel::Debug,
+            "net.connection.opened",
+            &[("id", &id.to_string())],
+        ),
+        Event::ConnectionRejected { id } => sink.emit(
+            LogLevel::Warn,
+            "net.connection.rejected",
+            &[("id", &id.to_string()), ("reason", "connection_limit")],
+        ),
+        Event::HandshakeFailed { id, reason } => sink.emit(
+            LogLevel::Info,
+            "net.handshake.failed",
+            &[("id", &id.to_string()), ("reason", reason.as_str())],
+        ),
+        Event::ConnectFailed { id, reason } => sink.emit(
+            LogLevel::Info,
+            "net.connect.failed",
+            &[("id", &id.to_string()), ("reason", reason.as_str())],
+        ),
+        Event::ConnectionClosed { id, summary } => sink.emit(
+            LogLevel::Info,
+            "net.connection.closed",
+            &[
+                ("id", &id.to_string()),
+                ("bytes_up", &summary.bytes_up.to_string()),
+                ("bytes_down", &summary.bytes_down.to_string()),
+                ("duration_ms", &summary.duration.as_millis().to_string()),
+                ("end", summary.end.as_str()),
+            ],
+        ),
+        Event::Stopped { summary } => sink.emit(
+            LogLevel::Info,
+            "net.stopped",
+            &[
+                ("accepted", &summary.accepted.to_string()),
+                ("rejected", &summary.rejected.to_string()),
+            ],
+        ),
+    }
+}
+
+/// Stable, lowercase name for an I/O error kind, for logs.
+fn kind_name(kind: std::io::ErrorKind) -> String {
+    format!("{kind:?}").to_ascii_lowercase()
 }
 
 fn diagnostics<O: Write, E: Write>(

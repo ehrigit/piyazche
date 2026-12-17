@@ -1,23 +1,31 @@
 //! Command-line interface for piyazche.
 //!
-//! Phase 1 scope: argument parsing, configuration validation, status and
-//! check reports, diagnostics, and an honest `run` that reports it is not
-//! implemented. See `docs/configuration.md` for what each command does.
+//! Phase 2 scope: argument parsing, configuration validation, status and
+//! check reports, diagnostics, and `run`, which starts the local SOCKS5
+//! listener when it is enabled. See `docs/configuration.md` for details.
 
 mod args;
 mod commands;
 mod help;
 
-use std::io::Write;
+use std::io::{Read, Write};
 
 pub use args::{parse, Command, Invocation, OutputFormat, Parsed, UsageError};
 use piyazche_core::ErrorCategory;
 
 /// Runs the CLI with the given arguments (excluding the program name).
 ///
+/// `input` is standard input. `run` treats its end (EOF) as the request for a
+/// graceful shutdown, so the process should pass the real standard input.
+///
 /// Returns the process exit code. Output to `stdout` is reserved for results;
 /// log events and error messages go to `stderr`.
-pub fn run<O: Write, E: Write>(argv: &[String], stdout: &mut O, stderr: &mut E) -> u8 {
+pub fn run<I: Read + Send + 'static, O: Write, E: Write>(
+    argv: &[String],
+    input: I,
+    stdout: &mut O,
+    stderr: &mut E,
+) -> u8 {
     match parse(argv) {
         Err(UsageError(message)) => {
             let _ = writeln!(stderr, "piyazche: {message}");
@@ -32,6 +40,6 @@ pub fn run<O: Write, E: Write>(argv: &[String], stdout: &mut O, stderr: &mut E) 
             let _ = writeln!(stdout, "piyazche {}", env!("CARGO_PKG_VERSION"));
             piyazche_core::EXIT_SUCCESS
         }
-        Ok(Parsed::Command(invocation)) => commands::execute(&invocation, stdout, stderr),
+        Ok(Parsed::Command(invocation)) => commands::execute(&invocation, input, stdout, stderr),
     }
 }

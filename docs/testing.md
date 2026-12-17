@@ -29,6 +29,10 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | Real binary: exit codes, stdout/stderr separation, output formats | `piyazche-cli/tests/cli.rs` | end-to-end |
 | Validation happens before any child process starts | `piyazche-cli/tests/cli.rs` | end-to-end |
 | Planted secret absent from validate, status, and diagnostics output | `piyazche-cli/tests/cli.rs` | end-to-end |
+| `[inbound.socks5]` and `[outbound]` rules, loopback-only, unknown keys, Phase 1 files unchanged | `piyazche-config/tests/schema.rs` | integration |
+| SOCKS5 protocol: no-auth handshake, unsupported method, bad version, BIND/UDP refused, bad address type, empty domain, zero port, truncated request, IPv4/IPv6/domain CONNECT, refused connect, handshake timeout, mid-handshake disconnect, connection limit, bind conflict, non-loopback refusal | `piyazche-net/tests/socks5_protocol.rs` | integration |
+| Relay: 1 MiB both ways, half-close, idle timeout, shutdown of open relay, shutdown during silent handshake, thread joins, coordination refusal, zero-budget timeout, resolution failure, bind health | `piyazche-net/tests/relay_lifecycle.rs` | integration |
+| `run`: SOCKS5 CONNECT through the binary with an echo server, clean close on stdin EOF, bind conflict exit 5, public address refusal, enabled transport blocks start, disabled listener starts nothing, `check` bind test, `status` reports listener | `piyazche-cli/tests/run_socks5.rs` | end-to-end |
 
 The end-to-end tests run the compiled `piyazche` binary. The "no process starts"
 test uses a fake executable in a temporary directory: if the binary ran it, a marker
@@ -37,22 +41,35 @@ file would appear, and the test fails.
 ## Test hygiene
 
 - Tests create temporary files in the system temp directory and remove them on drop.
-- No test makes network connections. Phase 1 has no networking code to test.
+- All networking tests use loopback only (`127.0.0.0/8`, `::1`) and servers they
+  start themselves. No test depends on a public host, DNS, or the internet. The
+  domain-name tests resolve `localhost`; the unresolvable-name test uses a name
+  under the reserved `.invalid` domain.
+- Tests that need a port pick a free one at runtime; a test that needs a
+  refused port uses one that was just freed.
+- Timeout tests use a zero or short budget, not an unreachable host, because
+  network behaviour differs between machines.
 - No test needs root, a Tor binary, or a particular architecture.
 
 ## Not yet tested
 
 - Linux aarch64 and Termux: not built or run. Do not claim support.
-- Health checks, probing, selection, and any network behaviour: not implemented
-  (Phase 2+).
+- Health probing, path selection, and transports: not implemented (later phases).
+- Signal-based shutdown (Ctrl-C, SIGTERM): not implemented; only stdin-close shutdown is tested.
+- Connection-event privacy: events are designed to carry no destination, but no
+  test enforces it. No planted-secret test covers the networking path.
+- Real SOCKS5 clients (curl, browsers): not tested. The protocol tests use a
+  hand-written client.
+- Load and resource behaviour beyond the connection limit and per-relay buffers.
 - A planted secret in the event buffer and in the JSON report: the rules are
   covered by unit tests, but there is no end-to-end test for those two outputs yet.
-- Real `rustfmt` output: only checked by CI. Earlier local checks used an
-  approximate formatter (see the Phase 1 report).
+- Real `rustfmt` output: only checked by CI. Local checks in this environment
+  used an approximate formatter, so `cargo fmt --check` in CI is the authority.
 
 ## Adding tests
 
 - Put unit tests next to the code they test, in a `#[cfg(test)] mod tests`.
 - Put behaviour that crosses crates or uses the binary in `tests/`.
+- Tests needing a loopback server put it in `crates/piyazche-net/tests/common/`.
 - Tests must be deterministic. Do not depend on wall-clock timing or on the
   developer's home directory.

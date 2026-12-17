@@ -34,7 +34,7 @@ error described, so a broken file can still be reported.
   "selection": {"mode": "auto", "preferred": null, "fallback_enabled": true,
                 "unsupported_combination": "reject"},
   "endpoints_configured": 0,
-  "limitations": ["Phase 1 build: configuration, CLI, and diagnostics only; ..."],
+  "limitations": ["Phase 2 build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.", "..."],
   "events": {"dropped": 0, "items": []}
 }
 ```
@@ -44,8 +44,8 @@ Field notes:
 - `source` is `defaults` or the configuration file's **name**, never its directory.
 - `config.error` is `null`, or an object with `kind`, `key`, `line`, and `message`.
   The message never contains a setting's value.
-- `modules[].state` is `disabled` or `enabled-not-implemented`. No other value
-  is produced in Phase 1.
+- `modules[].state` is `disabled` or `enabled-not-implemented`. The `inbound.socks5`
+  entry is reported with its own state, and its bind address is never included.
 - `endpoints_configured` is a count. Endpoint hosts are never included.
 - `events.items` holds the events emitted during the run, already redacted, in the
   order they happened. `events.dropped` counts events evicted from the bounded buffer.
@@ -78,7 +78,15 @@ same ID appears in every log line and in the report of one run.
 
 Event names are stable dotted identifiers, such as `config.loaded`,
 `config.invalid`, `command.started`, `command.finished`, and
-`command.not_implemented`.
+`command.not_implemented`. Networking events use the `net.` prefix:
+`net.listening`, `net.connection.opened`, `net.connection.rejected`,
+`net.connection.closed`, `net.handshake.failed`, `net.connect.failed`,
+`net.accept_failed`, `net.listener_failed`, `net.stopped`. `run.no_inbound_service`
+is emitted when `run` has nothing to serve.
+
+Connection events carry only a connection number, an error kind (for example
+`refused`, `timeout`, `resolve_failed`), and counters. They never carry the
+destination address, domain name, or payload bytes.
 
 Log writes never change a command's exit code. If stderr is closed, the failure
 is counted, not raised.
@@ -121,8 +129,14 @@ field for a credential.
 
 - The in-memory event buffer holds at most `diagnostics.max_events` events (default 256)
   and drops the oldest first, counting the drops.
-- Phase 1 performs no network I/O, so there are no network timeouts yet.
-  `health.connect_timeout_ms` is validated for use by Phase 2.
+- SOCKS5 handshake: `inbound.socks5.handshake_timeout_ms` (default 10 s).
+- Outbound connect and name resolution: `outbound.connect_timeout_ms` (default 10 s).
+- Relay idle: `inbound.socks5.idle_timeout_secs` (default 300 s).
+- Concurrent clients: `inbound.socks5.max_connections` (default 64); extra clients
+  are rejected at accept and counted in `net.connection.rejected`.
+- Relay buffers are fixed at 16 KiB per direction.
+- `health.connect_timeout_ms` is validated but unused; health probing is not
+  implemented.
 
 ## Privacy and what is not collected
 
@@ -134,6 +148,10 @@ field for a credential.
 ## Limitations
 
 - Redaction and privacy claims are tested for the Phase 1 code paths only.
+  Networking events are designed to carry no destination (`net/event.rs`), but no
+  test enforces that yet, and there is no planted-secret test over the networking path.
+- The diagnostics report reflects configuration and the local bind check. It does
+  not report live connection counts from `run`, which are only in the log.
 - Platform facts are informational. The Termux flag is set only when the
   `PREFIX` environment variable starts with `/data/data/com.termux`. It does not
   establish that Termux works, and Termux has not been tested.

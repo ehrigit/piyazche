@@ -9,6 +9,7 @@ dependencies = [
  "piyazche-config",
  "piyazche-core",
  "piyazche-diagnostics",
+ "piyazche-net",
 ]
 
 [[package]]
@@ -24,6 +25,13 @@ version = "0.1.0"
 
 [[package]]
 name = "piyazche-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "piyazche-core",
+]
+
+[[package]]
+name = "piyazche-net"
 version = "0.1.0"
 dependencies = [
  "piyazche-core",

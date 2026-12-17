@@ -4,6 +4,7 @@ members = [
     "crates/piyazche-core",
     "crates/piyazche-config",
     "crates/piyazche-diagnostics",
+    "crates/piyazche-net",
     "crates/piyazche-cli",
 ]
 

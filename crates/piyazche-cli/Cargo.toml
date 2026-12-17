@@ -16,3 +16,4 @@ workspace = true
 piyazche-core = { path = "../piyazche-core" }
 piyazche-config = { path = "../piyazche-config" }
 piyazche-diagnostics = { path = "../piyazche-diagnostics" }
+piyazche-net = { path = "../piyazche-net" }
