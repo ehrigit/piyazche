@@ -38,6 +38,15 @@ against any real middlebox. Read the status table before relying on any feature.
   that is not one complete, well-formed ClientHello is forwarded unchanged and the
   reason is reported. Counters count these application writes, not packets.
 
+- Fault tolerance (Phase 4): a failing client ends only its own connection. Abrupt
+  disconnects, resets, stalled peers, slow or incomplete SOCKS5 requests and
+  ClientHellos, and handler panics are contained, and every connection releases its
+  slot on every exit path.
+- Resource bounds (Phase 4): `inbound.socks5.max_connections` is enforced before any
+  per-connection work. `diagnostics.max_events` bounds the retained event buffer,
+  with drop-oldest eviction and a count. SOCKS5 fields, ClientHello inspection, and
+  relay buffers have fixed size limits (see `docs/diagnostics.md`).
+
 ### Not implemented yet
 
 - Endpoint probing and health monitoring (`health`), and path selection. Health
@@ -51,16 +60,19 @@ against any real middlebox. Read the status table before relying on any feature.
   framing where padding is safe, so no bytes are added.
 - TCP packet-level fragmentation. Only application-level write splitting exists.
 - Signal handling (Ctrl-C, SIGTERM). Stop `run` by closing standard input (Ctrl-D).
+  Deferred: it needs a dependency or `unsafe` code, which this project does not use.
 - SOCKS5 `BIND` and `UDP ASSOCIATE` (refused with reply `0x07`).
 
 Every future module defaults to `enabled = false`.
 
 ### Platforms
 
-- Verified: Linux x86_64 (`x86_64-unknown-linux-gnu`) build, tests, and a manual
-  SOCKS5 check over IPv4 and IPv6 loopback.
-- **Not verified:** Linux aarch64 and Termux/Android. The code avoids
-  platform-specific APIs, but this is a design intent, not a tested claim.
+- Tested: Linux x86_64 (`x86_64-unknown-linux-gnu`): build, the test suite, clippy,
+  and a manual SOCKS5 check over IPv4 and IPv6 loopback.
+- Checked, not run: Linux aarch64 (`aarch64-unknown-linux-gnu`), type-check only.
+- **NOT VERIFIED:** Termux and Android. No device or Android target was built. See
+  [`docs/platforms.md`](docs/platforms.md) for prerequisites, expected limits, and what
+  is still needed.
 
 ## Quick start
 
@@ -78,10 +90,17 @@ standard input to stop.
 
 ## Documentation
 
+Delivered phases: 1 core, configuration, and CLI; 2 SOCKS5 inbound, direct TCP outbound,
+and relay; 3 coordination and strategies; 4 fault tolerance, resource bounds, stability,
+and cross-platform readiness.
+
 - [`docs/configuration.md`](docs/configuration.md): every setting, default, and rule
 - [`config/example.toml`](config/example.toml): documented example configuration
 - [`docs/diagnostics.md`](docs/diagnostics.md): logging, redaction, and report schema
 - [`docs/testing.md`](docs/testing.md): how to run tests and what they cover
+- [`docs/platforms.md`](docs/platforms.md): tested, checked, and NOT VERIFIED platforms
+- [`ROADMAP.md`](ROADMAP.md): planning document. Its phase numbers differ from the
+  delivered phases; see the alignment note at its top.
 - [`docs/adr/`](docs/adr/): architecture decisions. 0001, 0003, and 0005 are accepted.
   0002 is accepted for Phases 2 and 3 (`std::net` with threads, no async runtime).
   0005 records the Phase 3 strategy and coordination decisions, including why

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use piyazche_net::coordination::{Coordinator, ExecutionPlan};
+use piyazche_net::coordination::{Coordination, Coordinator, ExecutionPlan};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
 use piyazche_net::outbound::OutboundEngine;
 use piyazche_net::{Event, ServeSummary, Shutdown};
@@ -130,12 +130,30 @@ impl Harness {
         .expect("start SOCKS5 server")
     }
 
-    fn try_start_with(
+    /// Starts the server with any coordinator and explicit limits. Used by the
+    /// stability tests, which inject slow or panicking coordinators.
+    pub fn start_with_coordination(
+        max_connections: usize,
+        handshake: Duration,
+        idle: Duration,
+        coordination: Arc<dyn Coordination>,
+    ) -> Self {
+        Self::try_start_with(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            max_connections,
+            handshake,
+            idle,
+            coordination,
+        )
+        .expect("start SOCKS5 server")
+    }
+
+    pub fn try_start_with(
         ip: IpAddr,
         max_connections: usize,
         handshake: Duration,
         idle: Duration,
-        coordination: Arc<dyn piyazche_net::coordination::Coordination>,
+        coordination: Arc<dyn Coordination>,
     ) -> Option<Self> {
         let config = ServerConfig {
             listen: SocketAddr::new(ip, 0),
@@ -263,6 +281,7 @@ pub fn assert_all_closed(events: &[Event]) {
                 Event::ConnectionClosed { .. }
                     | Event::HandshakeFailed { .. }
                     | Event::ConnectFailed { .. }
+                    | Event::HandlerPanicked { .. }
             )
         })
         .count();
@@ -274,4 +293,22 @@ pub fn assert_all_closed(events: &[Event]) {
         matches!(events.last(), Some(Event::Stopped { .. })),
         "serve must end with Stopped"
     );
+}
+
+/// Asserts the ledger balance that every stop must satisfy: each accepted
+/// connection is counted exactly once, as completed or failed.
+pub fn assert_ledger_balanced(summary: &ServeSummary) {
+    assert_eq!(
+        summary.accepted,
+        summary.completed + summary.failed,
+        "accepted {} must equal completed {} plus failed {}",
+        summary.accepted,
+        summary.completed,
+        summary.failed
+    );
+}
+
+/// Prints an explicit skip notice, so a skipped check is visible in test output.
+pub fn skip_notice(what: &str) {
+    eprintln!("SKIPPED: {what} is unavailable on this host");
 }

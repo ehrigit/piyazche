@@ -330,3 +330,85 @@ fn a_relay_error_is_reported_as_a_failed_connection_and_a_clean_end_as_completed
     assert_eq!(name_for(EndReason::Shutdown), "net.connection.completed");
     assert_eq!(name_for(EndReason::IdleTimeout), "net.connection.completed");
 }
+
+/// Sustained failures through the real `record` path, into a sink whose buffer
+/// evicts. Planted values in sensitive fields must not survive into any
+/// retained event, the writer output, or the serialized buffer, and evicted
+/// events must not leave their values behind.
+#[test]
+fn sustained_failures_with_eviction_never_retain_planted_values() {
+    use piyazche_net::{ConnectionSummary, EndReason, HandshakeFailure};
+
+    const PLANTED_SECRET: &str = "PLANTED-EVICT-SECRET-3d91";
+    const PLANTED_HOST: &str = "planted-evict-host-6b07.invalid";
+    const PLANTED_ADDR: &str = "203.0.113.77";
+    const CAPACITY: usize = 16;
+    const TOTAL: u64 = 2_000;
+
+    let mut sink = EventSink::new(
+        "run-0123456789abcdef",
+        LogLevel::Debug,
+        LogFormat::Json,
+        Vec::<u8>::new(),
+        CAPACITY,
+    );
+
+    let mut emitted = 0u64;
+    for id in 0..TOTAL {
+        let event = match id % 4 {
+            0 => Event::ConnectionClosed {
+                id,
+                summary: ConnectionSummary {
+                    bytes_up: 1,
+                    bytes_down: 2,
+                    duration: Duration::ZERO,
+                    end: EndReason::Error,
+                },
+            },
+            1 => Event::HandshakeFailed {
+                id,
+                reason: HandshakeFailure::Timeout,
+            },
+            2 => Event::HandlerPanicked { id },
+            _ => Event::ConnectionRejected { id },
+        };
+        record(event, &mut sink);
+        emitted += 1;
+        if id % 500 == 0 {
+            // A sensitive field and a planted address, emitted through the
+            // same sink. Sensitive keys lose their value at emit time.
+            sink.emit(
+                LogLevel::Warn,
+                "test.planted",
+                &[
+                    ("password", PLANTED_SECRET),
+                    ("destination", PLANTED_HOST),
+                    ("peer", PLANTED_ADDR),
+                ],
+            );
+            emitted += 1;
+        }
+    }
+
+    assert!(sink.buffer().len() <= CAPACITY, "retention exceeded capacity");
+    assert_eq!(sink.buffer().len(), CAPACITY);
+    assert_eq!(
+        sink.buffer().dropped(),
+        emitted - CAPACITY as u64,
+        "every evicted event must be counted"
+    );
+
+    let mut rendered: Vec<String> = sink.buffer().iter().map(|e| format!("{e:?}")).collect();
+    rendered.extend(sink.buffer().iter().map(|e| e.to_json().render()));
+    rendered.extend(sink.buffer().iter().map(|e| e.to_text()));
+    rendered.push(String::from_utf8(sink.writer().clone()).expect("utf-8 output"));
+
+    for text in &rendered {
+        assert!(!text.contains(PLANTED_SECRET), "secret retained: {text}");
+        assert!(!text.contains(PLANTED_HOST), "host retained: {text}");
+        assert!(!text.contains(PLANTED_ADDR), "address retained: {text}");
+        assert!(!text.contains("planted-evict"), "host fragment: {text}");
+        assert!(!text.contains("127.0.0.1"), "loopback address: {text}");
+        assert!(!text.contains("::1"), "loopback address: {text}");
+    }
+}

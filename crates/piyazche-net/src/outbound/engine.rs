@@ -5,6 +5,7 @@
 
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +14,52 @@ use super::{Destination, Host};
 use crate::coordination::{
     ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Transport,
 };
+
+/// Most name lookups that may be in flight at once.
+///
+/// `getaddrinfo` cannot be cancelled. When a lookup times out, its helper
+/// thread stays until the system resolver returns. The permit is held by that
+/// thread, so this limit also caps those leftover threads.
+pub const DEFAULT_RESOLVER_LIMIT: usize = 64;
+
+/// Bounded count of lookups in flight. A permit is released when its helper
+/// thread finishes, which can be after the connection that started it has
+/// already given up.
+#[derive(Debug)]
+struct ResolverGate {
+    limit: usize,
+    in_flight: AtomicUsize,
+}
+
+/// One lookup in flight. Dropping it releases its slot.
+#[derive(Debug)]
+struct Permit(Arc<ResolverGate>);
+
+impl ResolverGate {
+    fn try_acquire(gate: &Arc<Self>) -> Option<Permit> {
+        let mut current = gate.in_flight.load(Ordering::SeqCst);
+        loop {
+            if current >= gate.limit {
+                return None;
+            }
+            match gate.in_flight.compare_exchange(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(Permit(Arc::clone(gate))),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Why an outbound connection failed. Carries no addresses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +76,8 @@ pub enum ConnectFailure {
     ResolutionFailed,
     /// Any other socket error.
     Failed,
+    /// Too many name lookups are already in flight. Nothing was opened.
+    ResolverBusy,
     /// Coordination refused the connection. Nothing was opened.
     Coordination(CoordinationError),
 }
@@ -43,6 +92,7 @@ impl ConnectFailure {
             Self::HostUnreachable => "host_unreachable",
             Self::ResolutionFailed => "resolution_failed",
             Self::Failed => "failed",
+            Self::ResolverBusy => "resolver_busy",
             Self::Coordination(_) => "not_supported",
         }
     }
@@ -59,6 +109,7 @@ pub struct Connected {
 pub struct OutboundEngine {
     coordination: Arc<dyn Coordination>,
     connect_timeout: Duration,
+    resolver: Arc<ResolverGate>,
 }
 
 impl OutboundEngine {
@@ -68,7 +119,25 @@ impl OutboundEngine {
         Self {
             coordination,
             connect_timeout,
+            resolver: Arc::new(ResolverGate {
+                limit: DEFAULT_RESOLVER_LIMIT,
+                in_flight: AtomicUsize::new(0),
+            }),
         }
+    }
+
+    /// Sets the most name lookups that may be in flight. At least 1.
+    pub fn with_resolver_limit(mut self, limit: usize) -> Self {
+        self.resolver = Arc::new(ResolverGate {
+            limit: limit.max(1),
+            in_flight: AtomicUsize::new(0),
+        });
+        self
+    }
+
+    /// Lookups currently in flight, for tests and diagnostics.
+    pub fn resolver_in_flight(&self) -> usize {
+        self.resolver.in_flight.load(Ordering::SeqCst)
     }
 
     /// Plans and opens the connection for `context`. Coordination is consulted
@@ -79,17 +148,25 @@ impl OutboundEngine {
             .plan(context)
             .map_err(ConnectFailure::Coordination)?;
         let stream = match plan.transport {
-            Transport::Direct => connect_direct(&context.destination, self.connect_timeout)?,
+            Transport::Direct => connect_direct(
+                &context.destination,
+                self.connect_timeout,
+                &self.resolver,
+            )?,
         };
         Ok(Connected { stream, plan })
     }
 }
 
-fn connect_direct(destination: &Destination, timeout: Duration) -> Result<TcpStream, ConnectFailure> {
+fn connect_direct(
+    destination: &Destination,
+    timeout: Duration,
+    resolver: &Arc<ResolverGate>,
+) -> Result<TcpStream, ConnectFailure> {
     let deadline = Instant::now() + timeout;
     let addresses = match &destination.host {
         Host::Ip(ip) => vec![SocketAddr::new(*ip, destination.port)],
-        Host::Domain(name) => resolve(name, destination.port, timeout)?,
+        Host::Domain(name) => resolve(name, destination.port, timeout, resolver)?,
     };
 
     let mut last = ConnectFailure::Failed;
@@ -111,15 +188,27 @@ fn connect_direct(destination: &Destination, timeout: Duration) -> Result<TcpStr
 /// `getaddrinfo` cannot be cancelled. If the timeout fires, the helper thread
 /// finishes on its own later and its result is discarded. This is the one
 /// place where a thread may outlive the request, and it is documented.
-fn resolve(name: &str, port: u16, timeout: Duration) -> Result<Vec<SocketAddr>, ConnectFailure> {
+fn resolve(
+    name: &str,
+    port: u16,
+    timeout: Duration,
+    resolver: &Arc<ResolverGate>,
+) -> Result<Vec<SocketAddr>, ConnectFailure> {
+    let permit = ResolverGate::try_acquire(resolver).ok_or(ConnectFailure::ResolverBusy)?;
     let (sender, receiver) = mpsc::channel();
     let owned = name.to_string();
     thread::Builder::new()
         .name("piyazche-resolve".into())
         .spawn(move || {
+            // The permit is released before the result is sent, so a caller
+            // that has received the result also sees the permit as free. If
+            // the caller timed out, the permit stays until this thread ends,
+            // which is what bounds the leftover threads.
+            let permit = permit;
             let result: Result<Vec<SocketAddr>, io::Error> = (owned.as_str(), port)
                 .to_socket_addrs()
                 .map(Iterator::collect);
+            drop(permit);
             let _ = sender.send(result);
         })
         .map_err(|_| ConnectFailure::Failed)?;
@@ -138,5 +227,102 @@ fn classify(error: &io::Error) -> ConnectFailure {
         io::ErrorKind::NetworkUnreachable => ConnectFailure::NetworkUnreachable,
         io::ErrorKind::HostUnreachable => ConnectFailure::HostUnreachable,
         _ => ConnectFailure::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coordination::{ConnectionContext, ConnectionPlan, Coordination, CoordinationError};
+    use crate::coordination::{ExecutionPlan, Coordinator};
+
+    fn engine(limit: usize) -> OutboundEngine {
+        OutboundEngine::new(
+            Arc::new(Coordinator::new(ExecutionPlan::direct_only())),
+            Duration::from_secs(5),
+        )
+        .with_resolver_limit(limit)
+    }
+
+    #[test]
+    fn the_gate_refuses_past_its_limit_and_a_drop_releases_the_slot() {
+        let engine = engine(2);
+        let first = ResolverGate::try_acquire(&engine.resolver).expect("first");
+        let second = ResolverGate::try_acquire(&engine.resolver).expect("second");
+        assert!(ResolverGate::try_acquire(&engine.resolver).is_none());
+        assert_eq!(engine.resolver_in_flight(), 2);
+        drop(first);
+        assert_eq!(engine.resolver_in_flight(), 1);
+        let third = ResolverGate::try_acquire(&engine.resolver);
+        assert!(third.is_some(), "a released slot must be reusable");
+        drop(second);
+        drop(third);
+        assert_eq!(engine.resolver_in_flight(), 0, "no permit may leak");
+    }
+
+    #[test]
+    fn a_name_lookup_is_refused_explicitly_when_the_gate_is_full() {
+        let engine = engine(1);
+        let _held = ResolverGate::try_acquire(&engine.resolver).unwrap();
+        let destination = Destination {
+            host: Host::Domain("localhost".into()),
+            port: 9,
+        };
+        let context = ConnectionContext {
+            id: 1,
+            destination,
+        };
+        assert_eq!(
+            engine.connect(&context).err(),
+            Some(ConnectFailure::ResolverBusy)
+        );
+        assert_eq!(ConnectFailure::ResolverBusy.as_str(), "resolver_busy");
+    }
+
+    #[test]
+    fn repeated_lookups_return_every_permit() {
+        // A limit of one only works if every lookup releases its permit.
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let engine = engine(1);
+        for _ in 0..100 {
+            let context = ConnectionContext {
+                id: 1,
+                destination: Destination {
+                    host: Host::Domain("localhost".into()),
+                    port,
+                },
+            };
+            match engine.connect(&context) {
+                Ok(_) => {}
+                // Name resolution may be unavailable in some sandboxes. The
+                // permit must still be returned in that case.
+                Err(ConnectFailure::ResolutionFailed) => {}
+                Err(other) => panic!("unexpected failure {other:?}"),
+            }
+            assert_eq!(engine.resolver_in_flight(), 0, "permit leaked");
+        }
+    }
+
+    struct Refuse;
+
+    impl Coordination for Refuse {
+        fn plan(&self, _: &ConnectionContext) -> Result<ConnectionPlan, CoordinationError> {
+            Err(CoordinationError::Rejected(Vec::new()))
+        }
+    }
+
+    #[test]
+    fn a_refused_plan_takes_no_resolver_permit() {
+        let engine = OutboundEngine::new(Arc::new(Refuse), Duration::from_secs(5));
+        let context = ConnectionContext {
+            id: 1,
+            destination: Destination {
+                host: Host::Domain("localhost".into()),
+                port: 9,
+            },
+        };
+        assert!(engine.connect(&context).is_err());
+        assert_eq!(engine.resolver_in_flight(), 0);
     }
 }

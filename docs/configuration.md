@@ -208,8 +208,9 @@ does not have.
 What it does: when the client's first bytes are one complete, well-formed TLS
 ClientHello record, that record is written to the destination in application-level
 writes of at most `fragment_size` bytes, with `fragment_delay_ms` between writes.
-Bytes are unchanged and in order. The write count is capped at 64, so a large
-`fragment_size` is raised when needed.
+Bytes are unchanged and in order. The write count is capped at 64, so a
+`fragment_size` that would need more writes is raised internally to fit (this raise
+is not yet reported in events or output).
 
 What it does not do:
 
@@ -300,7 +301,8 @@ Point an application's SOCKS5 setting at `127.0.0.1:1080`, or `[::1]:1080` if
 ### Stopping `run`
 
 - **Graceful:** close standard input. In a terminal, press Ctrl-D. The listener
-  stops accepting, lets open relays close, and exits 0.
+  stops accepting, open relays and handshakes end (tested with stalled clients), all
+  connection threads are joined, and `run` exits 0.
 - **Ctrl-C, SIGTERM, SIGKILL:** the process ends immediately. Open connections are
   closed by the operating system without draining. Signal handling is not
   implemented, because catching signals safely needs a dependency or unsafe code.
@@ -326,6 +328,10 @@ Running `piyazche run` with `</dev/null` or from a closed pipe stops it at once.
   unreachable or timed out or not resolvable `0x04`, refused by coordination `0x02`,
   anything else `0x01`.
 - A successful reply carries the outbound socket's local address.
+- A client beyond `max_connections` is closed at accept, with no reply, and counted
+  as rejected. Other slots are not affected.
+- A failing client (truncated request, reset, timeout, handler panic) ends only its
+  own connection. The listener keeps serving other clients.
 
 ## Outbound behaviour
 
@@ -344,7 +350,11 @@ Running `piyazche run` with `</dev/null` or from a closed pipe stops it at once.
 - Relays forward bytes both ways with fixed 16 KiB buffers per direction. A
   finished direction half-closes its peer, so the reply can complete.
 - A relay closes when both directions finish, when no traffic flows for
-  `idle_timeout_secs`, on a socket error, or on shutdown.
+  `idle_timeout_secs`, on a socket error, or on shutdown. A direction that stops
+  reading (a stalled peer) is ended by the idle timeout, and the cause recorded for
+  the connection is the first abnormal end, not the error that followed it.
+- Name lookups are limited to 64 at once. Over that limit, the request fails with
+  reply `0x01` and no helper thread starts.
 
 ## Exit codes
 

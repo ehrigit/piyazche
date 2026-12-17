@@ -209,7 +209,7 @@ fn ipv6_connect_relays_bytes() {
     let echo = match Echo::start(IpAddr::V6(Ipv6Addr::LOCALHOST)) {
         Some(echo) => echo,
         None => {
-            eprintln!("skipped: IPv6 loopback is not available on this host");
+            skip_notice("IPv6 loopback (ipv6_connect_relays_bytes)");
             return;
         }
     };

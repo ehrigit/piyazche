@@ -5,6 +5,29 @@
 > **Primary targets:** Linux x86_64/aarch64 and Android via Termux  
 > **Execution principle:** Establish a known-good baseline, integrate real transport capabilities, then add measured and coordinated traffic strategies.
 
+## Delivery alignment (phase numbering)
+
+This roadmap was written before implementation, and its phase numbers no longer match
+what has been delivered. The history is not rewritten: the phase sections below keep
+their original text, and their checklists are not ticked here. The delivered phases below are numbered by the
+implementation requests for this project, not by this roadmap:
+
+| Delivered phase | Scope delivered | Where this roadmap covers it |
+|---|---|---|
+| 1 | Workspace, CLI, configuration, logging and diagnostics | Phase 1 (sections 1.1–1.4) |
+| 2 | SOCKS5 inbound, direct TCP outbound, bidirectional relay, bind and health bind check | Partly section 2.2 (portable network baseline). Path registry, health probing (2.3), and selection (2.4) are **not** implemented. |
+| 3 | Coordination (execution plan, refusal, degrade or reject), application-level segmentation, SNI and padding reported as not implemented | Partly sections 4.1 and 4.3 (strategy contract, segmentation) and 5.2 (planner). SNI (4.2) and padding (4.4) are **not** implemented. |
+| 4 | Fault tolerance, resource bounds, stability tests, cross-platform readiness | Partly section 6.4 (reliability). Section 6.1 and 6.2 (Linux and Termux matrix) are **not** verified; see `docs/platforms.md`. |
+
+Items that are still open in this roadmap:
+
+- **Roadmap Phase 3 (WebTunnel and Snowflake transports) is not implemented.** The
+  transport settings are validated but always refused, even under `degrade`.
+- **The Phase 0 review gate is unresolved.** Its exit checklist is not complete, so
+  the "do not start broad implementation" gate is open. Work has proceeded under the
+  scope in `GOALS.md`; this gate has not been formally closed.
+- Roadmap Phase 5 (adaptive fallback) and later phases have not started.
+
 ## 0. Instructions to the coding AI agent
 
 Read `GOALS.md` before making changes. It is the scope authority. This roadmap defines the execution order and review gates.

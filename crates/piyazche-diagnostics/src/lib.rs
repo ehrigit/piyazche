@@ -37,3 +37,19 @@ impl Platform {
         }
     }
 }
+
+#[cfg(test)]
+mod platform_tests {
+    use super::Platform;
+
+    #[test]
+    fn termux_is_detected_only_from_the_termux_prefix() {
+        assert!(Platform::current(Some("/data/data/com.termux/files/usr")).termux);
+        assert!(!Platform::current(Some("/usr")).termux);
+        assert!(!Platform::current(None).termux);
+        // The detected value is a boolean; the prefix itself is not stored.
+        let p = Platform::current(Some("/data/data/com.termux/files/usr"));
+        assert_eq!(p.os, std::env::consts::OS);
+        assert_eq!(p.arch, std::env::consts::ARCH);
+    }
+}

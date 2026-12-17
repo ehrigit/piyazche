@@ -21,6 +21,7 @@ pub const REDACTED_BRIDGE_LINE: &str = "[REDACTED BRIDGE LINE]";
 /// Key names matched exactly, after normalization.
 const EXACT_SENSITIVE_KEYS: &[&str] = &[
     "key", "pass", "pw", "psk", "auth", "host", "hostname", "address", "addr", "ip",
+    "destination", "dest", "target", "peer", "remote", "endpoint",
 ];
 
 /// Substrings that mark a normalized key as sensitive.
@@ -176,6 +177,11 @@ mod tests {
             "host",
             "ip_address",
             "auth",
+            "destination",
+            "Peer",
+            "target",
+            "remote",
+            "endpoint",
         ] {
             assert!(is_sensitive_key(key), "{key} should be sensitive");
         }
@@ -186,6 +192,10 @@ mod tests {
             "run_id",
             "event",
             "max_events",
+            "id",
+            "reason",
+            "bytes_up",
+            "strategy",
         ] {
             assert!(!is_sensitive_key(key), "{key} should not be sensitive");
         }

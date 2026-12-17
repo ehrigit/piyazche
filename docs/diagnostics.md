@@ -87,7 +87,7 @@ Event names are stable dotted identifiers, such as `config.loaded`,
 | `net.connection.rejected` | closed because `max_connections` was reached |
 | `net.connection.started` | the destination was reached; relaying begins (transport named) |
 | `net.connection.completed` | a relayed connection ended normally, by idle timeout, or by shutdown |
-| `net.connection.failed` | a relayed connection ended on a socket error |
+| `net.connection.failed` | a relayed connection ended on a socket error, or a connection handler panicked (reason `internal_error`; the panic is caught and the listener keeps running) |
 | `net.handshake.failed` | the client never completed a valid handshake |
 | `net.connect.failed` | the destination could not be reached, or coordination refused |
 | `net.accept_failed`, `net.listener_failed` | accept or listener errors |
@@ -158,16 +158,40 @@ field for a credential.
 
 ## Bounded buffers and timeouts
 
-- The in-memory event buffer holds at most `diagnostics.max_events` events (default 256)
-  and drops the oldest first, counting the drops.
-- SOCKS5 handshake: `inbound.socks5.handshake_timeout_ms` (default 10 s).
-- Outbound connect and name resolution: `outbound.connect_timeout_ms` (default 10 s).
-- Relay idle: `inbound.socks5.idle_timeout_secs` (default 300 s).
-- Concurrent clients: `inbound.socks5.max_connections` (default 64); extra clients
-  are rejected at accept and counted in `net.connection.rejected`.
-- Relay buffers are fixed at 16 KiB per direction.
-- `health.connect_timeout_ms` is validated but unused; health probing is not
-  implemented.
+Every limit below is enforced in code. Limits that are not listed are not enforced,
+and no total memory bound is claimed (thread stacks and the operating system are not
+counted).
+
+- **Event buffer.** The in-memory buffer holds at most `diagnostics.max_events`
+  events (default 256, range 1 to 10000). It drops the oldest event first and counts
+  every drop. Retained events are already redacted when they are stored, so eviction
+  cannot expose anything, and the report never shows more than `max_events` events.
+  The limit also applies to a running sink: lowering it at startup evicts the oldest
+  events and counts them.
+- **Concurrent clients.** `inbound.socks5.max_connections` (default 64, range 1 to
+  1024) is checked in the accept loop before a handler thread, a socket, or any
+  per-connection buffer is created. A client over the limit is closed without a reply
+  and reported as `net.connection.rejected`. A slot is released on every exit path,
+  including errors, timeouts, and handler panics, so a new client is accepted as soon
+  as a slot frees.
+- **SOCKS5 handshake.** `inbound.socks5.handshake_timeout_ms` (default 10 s) bounds the
+  greeting, the request, the reply write, and the wait for the first complete
+  ClientHello when segmentation is planned.
+- **Outbound connect and name resolution.** `outbound.connect_timeout_ms` (default
+  10 s) bounds both together. At most 64 name lookups run at once (fixed, not
+  configurable). A lookup over that limit fails at once with reply `0x01` and no thread
+  is started.
+- **Relay idle.** `inbound.socks5.idle_timeout_secs` (default 300 s).
+- **Relay buffers.** 16 KiB per direction. The first-flight inspection buffer for a
+  ClientHello is at most 16389 bytes (5-byte record header plus 16384 bytes). Anything
+  larger is forwarded unchanged, not buffered.
+- **SOCKS5 fields.** Domain names are at most 255 bytes (one length byte). Other
+  request fields have fixed sizes.
+- **Segmentation writes.** One ClientHello is split into at most 64 application
+  writes. A `fragment_size` that would need more is raised internally to fit. This
+  raise is computed but not yet reported in events or output.
+- **Health.** `health.connect_timeout_ms` is validated but unused; health probing is
+  not implemented.
 
 ## Privacy and what is not collected
 

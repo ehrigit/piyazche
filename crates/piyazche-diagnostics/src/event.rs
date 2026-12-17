@@ -123,6 +123,16 @@ impl EventBuffer {
         self.events.is_empty()
     }
 
+    /// Changes the capacity (minimum 1). Shrinking evicts the oldest events
+    /// and counts them as dropped, so the bound holds immediately.
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.capacity = capacity.max(1);
+        while self.events.len() > self.capacity {
+            self.events.pop_front();
+            self.dropped += 1;
+        }
+    }
+
     /// Number of events evicted because the buffer was full.
     pub fn dropped(&self) -> u64 {
         self.dropped
@@ -178,6 +188,12 @@ impl<W: Write> EventSink<W> {
     /// Mutable access to the underlying writer, for direct user messages.
     pub fn writer(&mut self) -> &mut W {
         &mut self.writer
+    }
+
+    /// Applies the configured retention limit. Events already retained are
+    /// kept, newest first, up to the new capacity.
+    pub fn set_capacity(&mut self, capacity: usize) {
+        self.buffer.set_capacity(capacity);
     }
 
     /// Buffered events.
@@ -354,5 +370,78 @@ mod tests {
         s.emit(LogLevel::Debug, "shown", &[]);
         assert!(output(&s).contains("\"event\":\"shown\""));
         assert!(!output(&s).contains("hidden"));
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    fn event(name: &str) -> Event {
+        Event {
+            timestamp: "2026-12-17T00:00:00Z".into(),
+            level: LogLevel::Info,
+            name: name.into(),
+            fields: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn retention_never_exceeds_the_capacity_under_sustained_production() {
+        let mut buffer = EventBuffer::new(8);
+        for n in 0..10_000u32 {
+            buffer.push(event(&format!("e{n}")));
+            assert!(buffer.len() <= 8);
+        }
+        assert_eq!(buffer.len(), 8);
+        assert_eq!(buffer.dropped(), 9_992);
+        // The newest events are the ones kept.
+        let names: Vec<&str> = buffer.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names.last(), Some(&"e9999"));
+        assert_eq!(names.first(), Some(&"e9992"));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_newest_events_and_counts_the_evicted_ones() {
+        let mut buffer = EventBuffer::new(10);
+        for n in 0..6 {
+            buffer.push(event(&format!("e{n}")));
+        }
+        buffer.set_capacity(2);
+        assert_eq!(buffer.capacity(), 2);
+        assert_eq!(buffer.len(), 2);
+        assert_eq!(buffer.dropped(), 4);
+        let names: Vec<&str> = buffer.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["e4", "e5"]);
+    }
+
+    #[test]
+    fn growing_keeps_everything_and_zero_is_clamped_to_one() {
+        let mut buffer = EventBuffer::new(1);
+        buffer.push(event("a"));
+        buffer.set_capacity(100);
+        buffer.push(event("b"));
+        assert_eq!(buffer.len(), 2);
+        assert_eq!(buffer.dropped(), 0);
+        buffer.set_capacity(0);
+        assert_eq!(buffer.capacity(), 1);
+        assert_eq!(buffer.len(), 1);
+    }
+
+    #[test]
+    fn sink_capacity_change_applies_to_later_events() {
+        let mut sink = EventSink::new(
+            "run-0123456789abcdef",
+            LogLevel::Info,
+            LogFormat::Text,
+            Vec::new(),
+            256,
+        );
+        sink.set_capacity(3);
+        for _ in 0..10 {
+            sink.emit(LogLevel::Info, "net.listening", &[("port", "1")]);
+        }
+        assert_eq!(sink.buffer().len(), 3);
+        assert_eq!(sink.buffer().dropped(), 7);
     }
 }

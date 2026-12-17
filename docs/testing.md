@@ -41,6 +41,16 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | Running `run` with strategies: SOCKS5 client to echo server with segmentation on (exact bytes, printed and event counters equal the real writes), segmentation off (no strategy events), SNI under degrade and reject, transport refusal before any bind | `piyazche-cli/tests/strategy_run.rs` | end-to-end |
 | Coordinator at the engine: a refused plan opens no socket to the destination; a valid plan does | `piyazche-net/tests/coordination.rs` | integration |
 | Module state mapping: only segmentation reports `enabled-implemented` | `piyazche-core` unit tests | unit |
+| Event buffer capacity: eviction keeps the newest events, counts drops, never exceeds capacity under 10 000 events, shrinking and growing, sink capacity changes | `piyazche-diagnostics/src/event.rs` | unit |
+| Redaction keys: destination-style names (`destination`, `peer`, `target`, `remote`, `endpoint`) are sensitive; ordinary counters and ids are not | `piyazche-diagnostics/src/redact.rs` | unit |
+| `max_connections`, `max_events`, and the Phase 4 timeouts: defaults, inclusive bounds, out-of-range and zero values rejected, a Phase 1–3 version 1 file unchanged | `piyazche-config/tests/schema.rs` | integration |
+| Platform detection: Termux is flagged only from the Termux `PREFIX`, and the prefix is not stored | `piyazche-diagnostics/src/lib.rs` | unit |
+| Relay termination: first abnormal cause wins, a clean end is never recorded as a cause, a stalled write is cut by shutdown with exact byte accounting | `piyazche-net/src/outbound/relay.rs` | unit |
+| Name lookups: gate limits, explicit `ResolverBusy`, 100 repeated lookups return every permit, refused plans take no permit | `piyazche-net/src/outbound/engine.rs` | unit |
+| Stability on loopback with local mock peers: repeated connect and close, abrupt disconnect during negotiation, disconnect during outbound connect, reset during relay, stalled and trickled greetings, incomplete and slowly delivered ClientHello (forwarded unchanged at the deadline, or segmented with exact bytes), stalled destination ended by idle timeout with exact counts, saturation and slot reuse, concurrent exact counters, survival through many independent failures including a handler panic, planted values absent from failure events, shutdown with stalled clients | `piyazche-net/tests/stability.rs` | integration |
+| Privacy of error and stress paths: planted hosts, addresses, and payload absent from events and summary under concurrent failures; planted secret and destination absent from retained events, serialized output, and writer output after sustained eviction | `piyazche-net/tests/privacy.rs`, `piyazche-cli/src/commands/privacy_tests.rs` | integration, unit |
+| `max_connections` at the binary: a client beyond the limit is rejected; `run` exits cleanly with an open relay when stdin closes | `piyazche-cli/tests/resources.rs` | end-to-end |
+| `max_events` is enforced under 50 emitted events; an invalid configuration keeps the default capacity | `piyazche-cli/src/commands/resource_tests.rs` | unit |
 
 The end-to-end tests run the compiled `piyazche` binary. The "no process starts"
 test uses a fake executable in a temporary directory: if the binary ran it, a marker
@@ -49,8 +59,15 @@ file would appear, and the test fails.
 ## Test hygiene
 
 - Tests create temporary files in the system temp directory and remove them on drop.
-- All networking tests use loopback only (`127.0.0.0/8`, `::1`) and servers they
-  start themselves. No test depends on a public host, DNS, or the internet. The
+- All networking tests use loopback only (`127.0.0.0/8`, and `::1` where noted) and
+  servers they start themselves.
+- IPv6 is not assumed. A test that needs IPv6 loopback prints an explicit
+  `SKIPPED:` notice when the host cannot bind `::1`, instead of passing silently.
+- Stress tests use deadlines and channels, not fixed sleeps for synchronisation.
+  Where a scenario needs a client to pause, the pause is part of the scenario, with a
+  margin far larger than the timing it exercises.
+- Assertions use the server's own end reasons and counters. They never match
+  operating-system error strings, because those differ between platforms. No test depends on a public host, DNS, or the internet. The
   domain-name tests resolve `localhost`; the unresolvable-name test uses a name
   under the reserved `.invalid` domain.
 - Tests that need a port pick a free one at runtime; a test that needs a
@@ -61,7 +78,9 @@ file would appear, and the test fails.
 
 ## Not yet tested
 
-- Linux aarch64 and Termux: not built or run. Do not claim support.
+- Linux aarch64: type-checked only (`cargo check --target aarch64-unknown-linux-gnu`
+  with a 1.88.0 standard library). Not linked, not run. Termux: not built or run on a
+  device. See `docs/platforms.md`.
 - Health probing, path selection, and transports: not implemented (later phases).
 - SNI and padding runtime behaviour: not implemented, so only the refusal and drop
   paths are tested.
@@ -72,12 +91,19 @@ file would appear, and the test fails.
   claims any bypass.
 - Packet-level behaviour of segmentation: tests count application writes. Whether
   the operating system sends them as separate packets is not checked.
-- Load and resource behaviour beyond the connection limit and per-relay buffers.
+- Sustained load beyond a few dozen concurrent loopback clients, and memory use under
+  load. The bounds above are enforced, but no measured memory figure exists.
+- Cross-platform reset and error behaviour is not guaranteed: the same peer action
+  can surface as different operating-system errors. Tests therefore check only the
+  server's own outcome, not the error kind.
 - A planted secret in the JSON report built from the event buffer is checked by
   the CLI privacy tests; there is no test that a planted secret reaches a report
   built from a live strategy run.
-- Real `rustfmt` output: only checked by CI. Local checks in this environment
-  used an approximate formatter, so `cargo fmt --check` in CI is the authority.
+- Formatting: `cargo fmt --all -- --check` is run by CI. Local checks used a rustfmt
+  binary from a third-party npm package (rustfmt 1.8.0, matching the 1.88.0 toolchain),
+  not the pinned `stable` toolchain. The result is recorded in the final report.
+- Continuous integration: the workflow is in the repository but has not been run by
+  this change in this environment.
 
 ## Adding tests
 

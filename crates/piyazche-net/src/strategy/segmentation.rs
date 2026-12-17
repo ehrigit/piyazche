@@ -319,7 +319,7 @@ pub fn apply_first_flight<R: Read, W: Write>(
                 return apply(writer, &buffer, record_len, settings, shutdown, 0);
             }
             Inspection::Skip(reason) => {
-                return forward_unchanged(writer, &buffer, reason, 0);
+                return forward_unchanged(writer, &buffer, reason, 0, shutdown);
             }
             Inspection::NeedMore => {}
         }
@@ -331,14 +331,14 @@ pub fn apply_first_flight<R: Read, W: Write>(
             };
         }
         if Instant::now() >= deadline {
-            return forward_unchanged(writer, &buffer, SkipReason::Timeout, 0);
+            return forward_unchanged(writer, &buffer, SkipReason::Timeout, 0, shutdown);
         }
 
         // `NeedMore` never asks for more than a full record, so this cannot
         // grow past MAX_FIRST_FLIGHT_BYTES.
         let room = (MAX_FIRST_FLIGHT_BYTES - buffer.len()).min(chunk.len());
         match reader.read(&mut chunk[..room]) {
-            Ok(0) => return forward_unchanged(writer, &buffer, SkipReason::Incomplete, 0),
+            Ok(0) => return forward_unchanged(writer, &buffer, SkipReason::Incomplete, 0, shutdown),
             Ok(n) => buffer.extend_from_slice(&chunk[..n]),
             Err(error)
                 if matches!(
@@ -352,6 +352,36 @@ pub fn apply_first_flight<R: Read, W: Write>(
                 };
             }
         }
+    }
+}
+
+/// Writes all of `buffer`, counting the bytes the writer accepted, including
+/// those accepted before a failure. Returns the count and the outcome.
+pub(crate) fn write_counted<W: Write>(writer: &mut W, buffer: &[u8]) -> (u64, io::Result<()>) {
+    let mut done = 0usize;
+    while done < buffer.len() {
+        match writer.write(&buffer[done..]) {
+            Ok(0) => {
+                return (
+                    done as u64,
+                    Err(io::Error::from(io::ErrorKind::WriteZero)),
+                )
+            }
+            Ok(n) => done += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return (done as u64, Err(error)),
+        }
+    }
+    (done as u64, Ok(()))
+}
+
+/// Maps a failed write to its outcome. A write that failed because shutdown
+/// was requested is a stop, not a failure.
+fn write_failure(error: &io::Error, shutdown: &Shutdown) -> FirstFlightOutcome {
+    if shutdown.is_requested() {
+        FirstFlightOutcome::Stopped
+    } else {
+        FirstFlightOutcome::Failed(error.kind())
     }
 }
 
@@ -372,26 +402,28 @@ fn apply<W: Write>(
                 forwarded,
             };
         }
-        if let Err(error) = writer.write_all(&buffer[range.clone()]) {
+        let (wrote, result) = write_counted(writer, &buffer[range.clone()]);
+        forwarded += wrote;
+        if let Err(error) = result {
             return FirstFlight {
-                outcome: FirstFlightOutcome::Failed(error.kind()),
+                outcome: write_failure(&error, shutdown),
                 forwarded,
             };
         }
-        forwarded += range.len() as u64;
         writes += 1;
     }
 
     // Bytes after the ClientHello belong to the ordinary stream.
     let rest = &buffer[record_len..];
     if !rest.is_empty() {
-        if let Err(error) = writer.write_all(rest) {
+        let (wrote, result) = write_counted(writer, rest);
+        forwarded += wrote;
+        if let Err(error) = result {
             return FirstFlight {
-                outcome: FirstFlightOutcome::Failed(error.kind()),
+                outcome: write_failure(&error, shutdown),
                 forwarded,
             };
         }
-        forwarded += rest.len() as u64;
     }
     FirstFlight {
         outcome: FirstFlightOutcome::Applied { writes },
@@ -404,18 +436,20 @@ fn forward_unchanged<W: Write>(
     buffer: &[u8],
     reason: SkipReason,
     forwarded: u64,
+    shutdown: &Shutdown,
 ) -> FirstFlight {
-    if !buffer.is_empty() {
-        if let Err(error) = writer.write_all(buffer) {
-            return FirstFlight {
-                outcome: FirstFlightOutcome::Failed(error.kind()),
-                forwarded,
-            };
-        }
-    }
-    FirstFlight {
-        outcome: FirstFlightOutcome::Skipped(reason),
-        forwarded: forwarded + buffer.len() as u64,
+    let (wrote, result) = write_counted(writer, buffer);
+    let forwarded = forwarded + wrote;
+    match result {
+        Ok(()) => FirstFlight {
+            outcome: FirstFlightOutcome::Skipped(reason),
+            forwarded,
+        },
+        // The bytes already accepted are counted, and nothing more is sent.
+        Err(error) => FirstFlight {
+            outcome: write_failure(&error, shutdown),
+            forwarded,
+        },
     }
 }
 

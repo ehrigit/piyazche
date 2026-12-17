@@ -73,6 +73,9 @@ impl Read for Deadline<'_> {
 pub(crate) fn handle(client: TcpStream, id: u64, context: &Context, events: &Sender<Event>) {
     let started = Instant::now();
     let _ = client.set_nodelay(true);
+    // Every write before relaying is bounded by the handshake timeout. A client
+    // that stops reading cannot hold this thread longer than that.
+    let _ = client.set_write_timeout(Some(context.handshake_timeout));
 
     let destination = match handshake(&client, context) {
         Ok(target) => target,
@@ -237,6 +240,6 @@ fn reply_for_connect_failure(reason: &ConnectFailure) -> Reply {
         | ConnectFailure::Timeout
         | ConnectFailure::ResolutionFailed => Reply::HostUnreachable,
         ConnectFailure::Coordination(_) => Reply::NotAllowed,
-        ConnectFailure::Failed => Reply::GeneralFailure,
+        ConnectFailure::Failed | ConnectFailure::ResolverBusy => Reply::GeneralFailure,
     }
 }

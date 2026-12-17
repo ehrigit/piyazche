@@ -6,6 +6,7 @@
 
 use std::io;
 use std::net::{SocketAddr, TcpListener};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use super::handler::{self, Context};
 use crate::error::NetError;
-use crate::event::{Event, HandshakeFailure, ServeSummary};
+use crate::event::{EndReason, Event, HandshakeFailure, ServeSummary};
 use crate::outbound::OutboundEngine;
 use crate::shutdown::Shutdown;
 
@@ -122,13 +123,24 @@ impl Socks5Server {
                 Ok((stream, _peer)) => {
                     next_id += 1;
                     let id = next_id;
+                    // Only this loop increments `active`, and handlers only
+                    // decrement it, so this check cannot race with another
+                    // increment.
                     if active.load(Ordering::SeqCst) >= max_connections {
                         ledger.deliver(&mut on_event, Event::ConnectionRejected { id });
                         drop(stream);
                         continue;
                     }
+                    let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    ledger.note_peak(now_active);
+                    ledger.deliver(&mut on_event, Event::ConnectionOpened { id });
+
+                    // The slot is taken before anything else can fail, so
+                    // every later exit path releases it through the guard.
+                    let guard = ActiveGuard(&active);
                     if stream.set_nonblocking(false).is_err() {
                         drop(stream);
+                        drop(guard);
                         ledger.deliver(
                             &mut on_event,
                             Event::HandshakeFailed {
@@ -138,15 +150,20 @@ impl Socks5Server {
                         );
                         continue;
                     }
-                    let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
-                    ledger.note_peak(now_active);
-                    ledger.deliver(&mut on_event, Event::ConnectionOpened { id });
 
-                    let guard = ActiveGuard(&active);
                     let sender = sender.clone();
                     scope.spawn(move || {
                         let _guard = guard;
-                        handler::handle(stream, id, context, &sender);
+                        // A panic in one connection must not end the listener.
+                        // `thread::scope` would re-raise it, so it is caught
+                        // here and reported as a failed connection.
+                        let report = sender.clone();
+                        let handled = panic::catch_unwind(AssertUnwindSafe(move || {
+                            handler::handle(stream, id, context, &sender);
+                        }));
+                        if handled.is_err() {
+                            let _ = report.send(Event::HandlerPanicked { id });
+                        }
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -186,8 +203,18 @@ impl Ledger {
         match event {
             Event::ConnectionOpened { .. } => s.accepted += 1,
             Event::ConnectionRejected { .. } => s.rejected += 1,
-            Event::HandshakeFailed { .. } | Event::ConnectFailed { .. } => s.failed += 1,
-            Event::ConnectionClosed { .. } => s.completed += 1,
+            Event::HandshakeFailed { .. }
+            | Event::ConnectFailed { .. }
+            | Event::HandlerPanicked { .. } => s.failed += 1,
+            Event::ConnectionClosed { summary, .. } => {
+                // A socket error ends a relay as a failure. Every other end,
+                // including idle timeout and shutdown, is a clean completion.
+                if summary.end == EndReason::Error {
+                    s.failed += 1;
+                } else {
+                    s.completed += 1;
+                }
+            }
             Event::StrategyApplied { writes, .. } => {
                 s.segmented_connections += 1;
                 s.segmented_writes += u64::from(*writes);

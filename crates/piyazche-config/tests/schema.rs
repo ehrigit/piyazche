@@ -770,3 +770,47 @@ fn scratch_dir(name: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+#[test]
+fn phase4_limits_accept_exactly_their_documented_bounds() {
+    for line in [
+        "[inbound.socks5]\nmax_connections = 1\n",
+        "[inbound.socks5]\nmax_connections = 1024\n",
+        "[inbound.socks5]\nhandshake_timeout_ms = 100\n",
+        "[inbound.socks5]\nhandshake_timeout_ms = 60000\n",
+        "[inbound.socks5]\nidle_timeout_secs = 10\n",
+        "[inbound.socks5]\nidle_timeout_secs = 3600\n",
+        "[outbound]\nconnect_timeout_ms = 100\n",
+        "[outbound]\nconnect_timeout_ms = 60000\n",
+        "[diagnostics]\nmax_events = 1\n",
+        "[diagnostics]\nmax_events = 10000\n",
+    ] {
+        Config::parse_str(&with_version(line))
+            .unwrap_or_else(|e| panic!("boundary {line:?} must be accepted: {e:?}"));
+    }
+}
+
+#[test]
+fn max_events_zero_is_rejected_and_the_default_is_conservative() {
+    assert_error(
+        &with_version("[diagnostics]\nmax_events = 0\n"),
+        ConfigErrorKind::InvalidValue,
+        "diagnostics.max_events",
+    );
+    let defaults = Config::parse_str("config_version = 1\n").unwrap();
+    assert_eq!(defaults.diagnostics.max_events, 256);
+    assert_eq!(defaults.inbound.socks5.max_connections, 64);
+    assert_eq!(defaults.inbound.socks5.handshake_timeout_ms, 10_000);
+    assert_eq!(defaults.inbound.socks5.idle_timeout_secs, 300);
+    assert_eq!(defaults.outbound.connect_timeout_ms, 10_000);
+}
+
+#[test]
+fn a_version_1_file_without_phase4_keys_keeps_its_phase3_meaning() {
+    // Phase 3 strategy and selection keys parse unchanged alongside the defaults.
+    let text = "config_version = 1\n[strategies.segmentation]\nenabled = false\nfragment_size = 32\n[selection]\nunsupported_combination = \"reject\"\n";
+    let config = Config::parse_str(text).expect("version 1 file must still load");
+    assert_eq!(config.config_version, 1);
+    assert_eq!(config.inbound.socks5.max_connections, 64);
+    assert_eq!(config.diagnostics.max_events, 256);
+}

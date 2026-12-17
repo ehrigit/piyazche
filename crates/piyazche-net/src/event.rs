@@ -94,9 +94,12 @@ pub struct ServeSummary {
     pub accepted: u64,
     /// Connections closed immediately because the limit was reached.
     pub rejected: u64,
-    /// Relayed connections that ended (any reason).
+    /// Accepted connections that ended cleanly: completed relays, including
+    /// idle timeout and shutdown.
     pub completed: u64,
-    /// Connections that failed before relaying: handshake or connect.
+    /// Accepted connections that failed: handshake, connect, a relay socket
+    /// error, or an internal panic. After `serve` returns, every accepted
+    /// connection is counted exactly once, so `accepted == completed + failed`.
     pub failed: u64,
     /// Most connections open at the same time during the run.
     pub peak_active: u64,
@@ -137,6 +140,9 @@ pub enum Event {
     ConnectFailed { id: u64, reason: ConnectFailure },
     /// A connection finished, with totals and the reason it ended.
     ConnectionClosed { id: u64, summary: ConnectionSummary },
+    /// A connection's handler panicked. The panic was caught, the connection
+    /// was dropped, and the listener kept running. Counted as a failure.
+    HandlerPanicked { id: u64 },
     /// The listener stopped accepting. Every connection thread has finished.
     Stopped { summary: ServeSummary },
 }

@@ -16,6 +16,10 @@ use piyazche_net::Event;
 
 const CONNECT: u8 = 1;
 
+/// Planted destination port. Distinctive, so token matching cannot collide with
+/// durations or counters in debug output.
+const PLANTED_PORT: u16 = 48611;
+
 /// Planted payload. Payload bytes are forwarded, never logged.
 const PAYLOAD_SECRET: &str = "PLANTED-PAYLOAD-SECRET-7f3a9c";
 /// Planted host name. It resolves on loopback only.
@@ -68,7 +72,7 @@ fn network_events_never_expose_destinations_clients_or_payload() {
     // 3. CONNECT to a planted name that cannot resolve.
     let mut client = connect(harness.addr);
     greet(&mut client);
-    let reply = request(&mut client, CONNECT, &domain(PLANTED_BAD_HOST), 9);
+    let reply = request(&mut client, CONNECT, &domain(PLANTED_BAD_HOST), PLANTED_PORT);
     assert_ne!(reply.code, 0, "unresolvable name must fail");
     drop(client);
 
@@ -99,7 +103,7 @@ fn network_events_never_expose_destinations_clients_or_payload() {
                 "event leaks {forbidden:?}: {text}"
             );
         }
-        for port in [echo.port(), client_port, 9] {
+        for port in [echo.port(), client_port, PLANTED_PORT] {
             assert!(
                 !contains_token(text, &port.to_string()),
                 "event leaks port {port}: {text}"
@@ -205,5 +209,77 @@ fn strategy_events_never_carry_planted_sni_or_payload() {
         assert!(!text.contains(PLANTED_SNI), "event leaks SNI: {text}");
         assert!(!text.contains("planted-sni"), "event leaks SNI part: {text}");
         assert!(!text.contains("127.0.0.1"), "event leaks address: {text}");
+    }
+}
+
+/// Concurrent failures of every kind, each carrying planted destinations and
+/// payload: truncated requests, refused connects, unresolvable names, and
+/// handshake garbage. Retained events and the summary must stay clean, and the
+/// ledger must balance.
+#[test]
+fn concurrent_failures_never_expose_planted_destinations_or_payload() {
+    const HOST: &str = "planted-concurrent-host-2a8e.invalid";
+    const PAYLOAD: &[u8] = b"PLANTED-CONCURRENT-PAYLOAD-5c19";
+    const CLIENTS: usize = 24;
+
+    let harness = Harness::start(CLIENTS, Duration::from_secs(2), Duration::from_secs(30));
+    let addr = harness.addr;
+    let workers: Vec<_> = (0..CLIENTS)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let mut c = connect(addr);
+                match n % 4 {
+                    0 => {
+                        // Truncated request that carries the payload, then drop.
+                        c.write_all(&[5, 1, 0]).ok();
+                        let mut choice = [0u8; 2];
+                        let _ = c.read_exact(&mut choice);
+                        c.write_all(&[5, 1, 0, 3, 40]).ok();
+                        c.write_all(PAYLOAD).ok();
+                    }
+                    1 => {
+                        // Garbage greeting carrying the payload.
+                        let mut bytes = vec![0x09];
+                        bytes.extend_from_slice(PAYLOAD);
+                        c.write_all(&bytes).ok();
+                        let mut rest = Vec::new();
+                        let _ = c.read_to_end(&mut rest);
+                    }
+                    2 => {
+                        // Planted name that cannot resolve.
+                        greet(&mut c);
+                        let reply = request(&mut c, CONNECT, &domain(HOST), 48612);
+                        assert_ne!(reply.code, 0, "unresolvable name must fail");
+                    }
+                    _ => {
+                        // Planted loopback address with nothing listening.
+                        greet(&mut c);
+                        let port = {
+                            let l = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                                .expect("bind");
+                            l.local_addr().expect("addr").port()
+                        };
+                        let reply = request(&mut c, CONNECT, &ipv4(Ipv4Addr::LOCALHOST), port);
+                        assert_eq!(reply.code, 5, "refused connect must map to 5");
+                    }
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().expect("client thread");
+    }
+
+    let (summary, events) = harness.stop();
+    assert_ledger_balanced(&summary);
+    assert_eq!(summary.accepted, CLIENTS as u64, "every client was accepted");
+    assert!(summary.failed > 0, "failures must be counted: {summary:?}");
+
+    let rendered = format!("{events:?} {summary:?}");
+    for forbidden in [HOST, "planted-concurrent", "PLANTED-CONCURRENT", "127.0.0.1", "::1"] {
+        assert!(
+            !rendered.contains(forbidden),
+            "concurrent failure output leaked {forbidden:?}"
+        );
     }
 }

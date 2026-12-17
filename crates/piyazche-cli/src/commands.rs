@@ -297,9 +297,36 @@ pub(crate) fn execute<I: Read + Send + 'static, O: Write, E: Write>(
     );
 
     let loaded = load(invocation.config.as_deref());
+    apply_loaded_config(&loaded, &mut sink);
+
+    let code = match invocation.command {
+        Command::ConfigValidate => config_validate(invocation, &loaded, out, &mut sink),
+        Command::Status => status(invocation, &loaded, out, &mut sink),
+        Command::Check => check(invocation, &loaded, out, &mut sink),
+        Command::Run => run(&loaded, input, out, &mut sink),
+        Command::Diagnostics => diagnostics(invocation, &loaded, out, &mut sink),
+    };
+
+    sink.emit(
+        LogLevel::Debug,
+        "command.finished",
+        &[
+            ("command", invocation.command.name()),
+            ("exit_code", &code.to_string()),
+        ],
+    );
+    code
+}
+
+/// Applies a loaded configuration to the event sink: level, format, and the
+/// retention limit. Also reports a failed load. Used by every command, so the
+/// limit a user sets is the limit that applies.
+fn apply_loaded_config<E: Write>(loaded: &Loaded, sink: &mut EventSink<E>) {
     match &loaded.result {
         Ok(config) => {
             sink.set_policy(config.logging.level, config.logging.format);
+            // The configured retention limit, not the built-in default.
+            sink.set_capacity(usize::try_from(config.diagnostics.max_events).unwrap_or(usize::MAX));
             sink.emit(
                 LogLevel::Debug,
                 "config.loaded",
@@ -319,24 +346,6 @@ pub(crate) fn execute<I: Read + Send + 'static, O: Write, E: Write>(
             sink.emit(LogLevel::Error, "config.invalid", &fields);
         }
     }
-
-    let code = match invocation.command {
-        Command::ConfigValidate => config_validate(invocation, &loaded, out, &mut sink),
-        Command::Status => status(invocation, &loaded, out, &mut sink),
-        Command::Check => check(invocation, &loaded, out, &mut sink),
-        Command::Run => run(&loaded, input, out, &mut sink),
-        Command::Diagnostics => diagnostics(invocation, &loaded, out, &mut sink),
-    };
-
-    sink.emit(
-        LogLevel::Debug,
-        "command.finished",
-        &[
-            ("command", invocation.command.name()),
-            ("exit_code", &code.to_string()),
-        ],
-    );
-    code
 }
 
 fn config_error_code(error: &ConfigError) -> u8 {
@@ -985,6 +994,11 @@ fn record<E: Write>(event: Event, sink: &mut EventSink<E>) {
                 ("reason", reason.as_str()),
             ],
         ),
+        Event::HandlerPanicked { id } => sink.emit(
+            LogLevel::Error,
+            "net.connection.failed",
+            &[("id", &id.to_string()), ("reason", "internal_error")],
+        ),
         Event::ConnectFailed { id, reason } => sink.emit(
             LogLevel::Info,
             "net.connect.failed",
@@ -1070,3 +1084,6 @@ fn diagnostics<O: Write, E: Write>(
 
 #[cfg(test)]
 mod privacy_tests;
+
+#[cfg(test)]
+mod resource_tests;
