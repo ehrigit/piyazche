@@ -9,9 +9,10 @@ Status tiers, stated plainly:
 
 - **Default build on Termux: owner-reported.** `cargo clippy --workspace
   --all-targets -- -D warnings` and `cargo build --workspace` pass on
-  device; `check`, `status`, and `run` were executed. The full crate test
-  suite is **not** passing there: three tests fail and their investigation
-  is open. The agent did not reproduce these results.
+  device; `check`, `status`, and `run` were executed. The three test
+  failures previously reported there have since been fixed deterministically
+  in the tests (see the changelog); a fresh full-suite run on the device to
+  confirm is still outstanding and is the owner's verification step.
 - **`--features arti-transport` build on Termux: NOT verified.** No Termux
   build or run of the Arti feature has been reported. The Arti build is
   CI-verified only on Linux x86_64 (system OpenSSL + liblzma). A Linux
@@ -47,9 +48,9 @@ provider, to be confirmed on device in step 4 below.
 3. **Default build (owner-reported tier).**
    `cargo build --release`, then
    `./target/release/piyazche config validate --config config/example.toml`.
-   Optionally `cargo test --workspace` — expect the three known failures
-   (open investigation); record any *additional* failures distinctly
-   instead of conflating them.
+   Optionally `cargo test --workspace` — the three previously known
+   failures were fixed deterministically; if any of them (or a new
+   failure) appears, record it distinctly instead of conflating them.
 4. **Arti build (the unverified tier).**
    `cargo build -p piyazche-cli --features arti-transport`.
    If `openssl-sys` cannot find OpenSSL, check `pkg-config --modversion

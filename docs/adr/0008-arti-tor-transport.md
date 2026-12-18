@@ -290,3 +290,20 @@ shows counts only); the Arti path is still never probed.
 - `status`/`check`/`diagnostics` remain free of state paths, guard/relay
   identities, and circuit details by construction: the backend exposes only
   coarse state, and errors are fixed phrases mapped from public error kinds.
+
+## Addendum (final completion pass)
+
+- Snowflake over Tor is documented as an Arti-boundary configuration: a
+  Snowflake bridge line plus an external `snowflake-client` PT entry
+  (managed `path` or unmanaged loopback `proxy_addr`) under
+  `transports.arti`. It uses exactly the mechanism of section 6; no binary
+  is bundled and no end-to-end Snowflake verification is claimed. The
+  dedicated `[transports.snowflake]` section remains refused.
+- Copy-paste configurations for direct TCP, standalone in-process
+  WebTunnel, direct Arti, Arti + external WebTunnel PT, and Arti +
+  external Snowflake PT live in `docs/configuration.md`; each managed and
+  unmanaged variant is schema-validated.
+- The final pass found no production classification or redaction defects;
+  it pinned the endpoint/transport evidence split with a unit test,
+  redacted `EndpointTarget` debug output, and made the remaining
+  sleep-and-hope tests deterministic (see the changelog).

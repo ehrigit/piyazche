@@ -43,7 +43,7 @@ pub(crate) const LIMITATIONS: &[&str] = &[
     "This build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
     "Direct TCP is not circumvention. Path selection runs under `run` with manual, prefer, and auto policies; `status` shows a dry-run decision.",
     "WebTunnel is an in-process WebSocket-over-TLS bridge selected with selection.preferred = \"webtunnel\"; it signals the destination in the Upgrade Host header and is not the external WebTunnel executable adapter.",
-    "The Snowflake transport is not implemented; enabling it is refused, never simulated.",
+    "The dedicated Snowflake transport (transports.snowflake) is not implemented; enabling it is refused, never simulated. Snowflake over Tor is available only in arti-transport builds through a user-provided snowflake-client pluggable transport under transports.arti.",
     "Tor (Arti) is optional (`--features arti-transport`) and off by default; it is never enabled implicitly, and the in-process WebTunnel bridge is not supplied to Arti as a Tor bridge. Arti bridges and pluggable transports are configured separately under transports.arti and need a user-provided PT binary or listener.",
     "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
     "Health probes run only under `run`, bounded by health.connect_timeout_ms; `check` bind-tests the local listener only and never probes.",

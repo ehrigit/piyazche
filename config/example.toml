@@ -80,7 +80,8 @@ fallback_backoff_ms = 250        # 0..=60000 ms
 # executable) joins the selection pool when enabled: `auto` picks per
 # connection with a stated reason, `manual` still never substitutes a
 # pinned path, and `prefer` falls back only when the preferred path is
-# ineligible. Snowflake stays unsupported and is always refused.
+# ineligible. The dedicated snowflake transport stays refused; Snowflake over
+# Tor is configured through the Arti PT entries below instead.
 # See docs/adr/0004, docs/adr/0007, and
 # docs/reports/phase-8-webtunnel-transport.md.
 [transports.webtunnel]
@@ -111,6 +112,13 @@ enabled = false
 # proxy_addr = "127.0.0.1:11080"                # unmanaged form instead: your own loopback PT listener
 # arguments = []                                # optional; managed form only
 # run_on_startup = false                        # optional; managed form only
+#
+# Snowflake over Tor uses the same boundary (still commented, schematic):
+# bridges = ["Bridge snowflake <bridge-ip>:443 <fingerprint>"]
+# [[transports.arti.pt_transports]]
+# protocols = ["snowflake"]
+# path = "/absolute/path/to/snowflake-client"   # managed form; you provide the binary
+# # proxy_addr = "127.0.0.1:11080"              # unmanaged form: your own snowflake-client listener
 
 [transports.snowflake]
 enabled = false
@@ -121,8 +129,8 @@ enabled = false
 #
 # `unsupported_combination` in [selection] decides what happens when an enabled
 # strategy cannot run: "reject" refuses to start, "degrade" starts without it
-# and reports which strategy was dropped. Unimplemented transports (snowflake)
-# are always refused; an enabled webtunnel is a selection-pool candidate.
+# and reports which strategy was dropped. The dedicated snowflake transport
+# is always refused; an enabled webtunnel is a selection-pool candidate.
 
 # Not implemented in this build. Enabling it is refused under "reject" and
 # reported as dropped under "degrade". Nothing is rewritten.

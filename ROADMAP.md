@@ -30,7 +30,9 @@ Items that are still open in this roadmap:
   bridges/pluggable transports through Arti's own boundary (user-provided PT
   binaries or loopback listeners; none bundled). The in-process webtunnel is
   not a Tor PT and is not supplied to Arti (ADR 0004, ADR 0008 §6); Snowflake
-  bridge setups are unverified. The `[transports.snowflake]` executable
+  over Tor is configurable through the same Arti PT boundary (managed or
+  unmanaged external `snowflake-client` plus a Snowflake bridge line) but
+  bridge setups are unverified end-to-end. The `[transports.snowflake]` executable
   adapter remains unimplemented: enabling it is always refused, even under
   `degrade`.
 - **The Phase 0 review gate is unresolved.** Its exit checklist is not complete, so
