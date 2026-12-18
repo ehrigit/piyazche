@@ -53,19 +53,36 @@ jobs:
           set -o pipefail
           cargo clippy -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --all-targets --features arti-transport -- -D warnings 2>&1 | tee /tmp/clippy-arti.log
 
-      # Temporary diagnostic: mirror the clippy output tail onto the PR so
-      # failures are readable without the Actions log download. Remove once
-      # this job is green.
-      - name: Report Arti clippy failure on the PR
-        if: failure() && steps.clippy-arti.outcome == 'failure' && github.event_name == 'pull_request'
+      # Temporary diagnostic: mirror failure output onto the PR so failures
+      # are readable without the Actions log download. Remove once this job
+      # is green.
+      - name: Report Arti failure on the PR
+        if: failure() && (steps.clippy-arti.outcome == 'failure' || steps.test-arti.outcome == 'failure') && github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          { echo 'Arti clippy failed. Error lines:'; echo; echo '```text'; grep -E '^(error|warning: unused|warning: .*generated)' /tmp/clippy-arti.log | head -60; echo; echo 'Output tail:'; echo; tail -c 40000 /tmp/clippy-arti.log; echo '```'; } > /tmp/clippy-report.md
-          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/clippy-report.md
+          {
+            echo 'Arti job failure diagnostic.'
+            if [ -s /tmp/clippy-arti.log ]; then
+              echo; echo 'Clippy error lines:'; echo; echo '```text'
+              grep -E '^(error|warning: unused|warning: .*generated)' /tmp/clippy-arti.log | head -60
+              echo '```'
+            fi
+            if [ -s /tmp/test-arti.log ]; then
+              echo; echo 'Failing tests:'; echo; echo '```text'
+              grep -E '^test .* FAILED$|^failures:$' /tmp/test-arti.log | head -40
+              echo; echo 'Test output tail:'; echo
+              tail -c 35000 /tmp/test-arti.log
+              echo '```'
+            fi
+          } > /tmp/arti-report.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/arti-report.md
 
       - name: Test with Arti feature
-        run: cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport
+        id: test-arti
+        run: |
+          set -o pipefail
+          cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport 2>&1 | tee /tmp/test-arti.log
 
       - name: Build CLI with Arti feature
         run: cargo build -p piyazche-cli --features arti-transport
