@@ -33,6 +33,9 @@ jobs:
   linux-arti:
     name: Arti feature clippy, test, build (Linux x86_64)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +48,21 @@ jobs:
 
       # rustup reads rust-toolchain.toml (stable). Arti needs Rust >= 1.92.
       - name: Clippy with Arti (warnings are errors)
-        run: cargo clippy -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --all-targets --features arti-transport -- -D warnings
+        id: clippy-arti
+        run: |
+          set -o pipefail
+          cargo clippy -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --all-targets --features arti-transport -- -D warnings 2>&1 | tee /tmp/clippy-arti.log
+
+      # Temporary diagnostic: mirror the clippy output tail onto the PR so
+      # failures are readable without the Actions log download. Remove once
+      # this job is green.
+      - name: Report Arti clippy failure on the PR
+        if: failure() && steps.clippy-arti.outcome == 'failure' && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo 'Arti clippy failed; output tail:'; echo; echo '```text'; tail -c 50000 /tmp/clippy-arti.log; echo '```'; } > /tmp/clippy-report.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/clippy-report.md
 
       - name: Test with Arti feature
         run: cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport
