@@ -13,7 +13,7 @@ use crate::error::{ConfigError, ConfigErrorKind};
 use crate::model::{
     Config, Diagnostics, Endpoint, Health, Inbound, Outbound, PaddingConfig, Paths,
     SegmentationConfig, Selection, SelectionMode, Strategies, TransportConfig, Transports,
-    CONFIG_VERSION,
+    WebTunnelConfig, CONFIG_VERSION,
 };
 use crate::section::Bounds;
 
@@ -267,7 +267,7 @@ fn validate_endpoints(endpoints: &[Endpoint]) -> Result<(), ConfigError> {
 }
 
 fn validate_transports(transports: &Transports) -> Result<(), ConfigError> {
-    validate_transport("webtunnel", &transports.webtunnel)?;
+    validate_webtunnel(&transports.webtunnel)?;
     validate_transport("snowflake", &transports.snowflake)
 }
 
@@ -283,6 +283,115 @@ fn validate_transport(name: &str, transport: &TransportConfig) -> Result<(), Con
             .for_key(key));
         }
         None => {}
+    }
+    Ok(())
+}
+
+/// Validates `[transports.webtunnel]`. An enabled tunnel must name a
+/// `wss://` endpoint; any value that is present is checked even while
+/// disabled, so a typo is never silently accepted.
+fn validate_webtunnel(config: &WebTunnelConfig) -> Result<(), ConfigError> {
+    if let Some(url) = &config.wss_url {
+        validate_wss_url(url)?;
+    } else if config.enabled {
+        return Err(ConfigError::new(
+            ConfigErrorKind::MissingField,
+            "wss_url is required when enabled = true",
+        )
+        .for_key("transports.webtunnel.wss_url"));
+    }
+    if let Some(path) = &config.ca_file {
+        valid_absolute_path("transports.webtunnel.ca_file", path)?;
+    }
+    Ok(())
+}
+
+/// Checks a `wss://` URL with no third-party parser: scheme, host, optional
+/// port, optional path. Userinfo and fragments are rejected; a missing path
+/// defaults to `/`.
+fn validate_wss_url(url: &str) -> Result<(), ConfigError> {
+    const KEY: &str = "transports.webtunnel.wss_url";
+    let invalid = |message: &str| invalid(KEY, message);
+    if url
+        .chars()
+        .any(|c| c.is_control() || c == ' ' || c == '#' || c == '@')
+    {
+        return Err(invalid(
+            "must be a wss:// URL without whitespace, userinfo, or a fragment",
+        ));
+    }
+    if !url
+        .get(..6)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("wss://"))
+    {
+        return Err(invalid(
+            "scheme must be wss://; ws:// and http(s):// are not accepted",
+        ));
+    }
+    let rest = &url[6..];
+    if rest.is_empty() {
+        return Err(invalid("endpoint must contain a host"));
+    }
+    // Split host authority from path (and query), keeping the path optional.
+    let (authority, tail) = match rest.find(['/', '?']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() {
+        return Err(invalid("endpoint must contain a host"));
+    }
+    // host[:port], with IPv6 literals in brackets.
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let close = inner
+            .find(']')
+            .ok_or_else(|| invalid("IPv6 host must be enclosed in brackets"))?;
+        let host = &inner[..close];
+        let after = &inner[close + 1..];
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if after.is_empty() => None,
+            None => return Err(invalid("unexpected characters after an IPv6 host")),
+        };
+        (host, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    let host_ok = host.parse::<std::net::IpAddr>().is_ok()
+        || (!host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    if !host_ok {
+        return Err(invalid(
+            "host must be a host name or IP literal of ASCII letters, digits, '.' and '-'",
+        ));
+    }
+    if let Some(port) = port {
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            return Err(invalid("port must be a number between 1 and 65535"));
+        }
+        let value: u32 = port
+            .parse()
+            .map_err(|_| invalid("port must be a number between 1 and 65535"))?;
+        if value == 0 || value > 65535 {
+            return Err(invalid("port must be a number between 1 and 65535"));
+        }
+    }
+    if let Some(path) = tail.strip_prefix('?') {
+        if path.is_empty() {
+            return Err(invalid("query must not be empty after '?'"));
+        }
+    } else if let Some(path) = tail.strip_prefix('/') {
+        if path.chars().any(|c| c.is_control() || c == ' ') {
+            return Err(invalid(
+                "path must not contain whitespace or control characters",
+            ));
+        }
+    } else if !tail.is_empty() {
+        return Err(invalid("path must start with '/' or '?'"));
     }
     Ok(())
 }

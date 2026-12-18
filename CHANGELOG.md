@@ -28,14 +28,23 @@ published.** The release is blocked; see `docs/reports/final-project-completion.
 - Resource bounds: `max_connections`, handshake and idle timeouts, resolver concurrency
   limit, fixed SOCKS5 and ClientHello buffer limits, and relay buffer size.
 - Stop by closing standard input (`run`).
+- WebTunnel transport (`transports.webtunnel`): an in-process WebSocket-over-TLS
+  bridge selected with `selection.preferred = "webtunnel"`. TCP → TLS (system
+  trust store plus optional `ca_file`, no insecure fallback) → RFC 6455 upgrade
+  whose `Host` header carries the SOCKS destination → masked client frames →
+  the unchanged relay and byte accounting. Configured and validated like every
+  other section; enabled-without-selection is refused. Not the external
+  WebTunnel executable adapter, and not claimed to be wire-compatible with the
+  Tor WebTunnel pluggable transport (see `docs/adr/0004` and the Phase 8
+  report).
 
 ### Not implemented (declared, refused or reported; never silently active)
 
 - SNI manipulation (`strategies.sni`): not implemented. Enabling it is refused under
   `reject` and dropped and reported under `degrade`.
 - Padding (`strategies.padding`): not implemented.
-- WebTunnel and Snowflake transports (`transports.*`): unsupported. Each has an
-  independent toggle, and enabling either is always refused.
+- Snowflake transport (`transports.snowflake`): unsupported. Enabling it is
+  always refused. (WebTunnel is implemented; see above.)
 - Adaptive fallback and health probing (`fallback_enabled`, `health`): validated only.
   No fallback runs and no probe is sent.
 - SIGINT/SIGTERM handling: not implemented. Ctrl-C ends the process without draining

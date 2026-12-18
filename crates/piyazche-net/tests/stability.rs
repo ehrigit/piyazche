@@ -61,6 +61,7 @@ fn client_hello(extension_bytes: usize) -> Vec<u8> {
 fn segmentation_plan(size: u32, delay_ms: u32) -> ExecutionPlan {
     ExecutionPlan::build(&CoordinationSettings {
         enabled_transports: Vec::new(),
+        preferred: None,
         strategies: vec![StrategyRequest::Segmentation(
             SegmentationSettings::new(size, delay_ms).unwrap(),
         )],

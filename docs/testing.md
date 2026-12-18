@@ -35,12 +35,14 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | `run`: SOCKS5 CONNECT through the binary with an echo server, clean close on stdin EOF, bind conflict exit 5, public address refusal, enabled transport blocks start, disabled listener starts nothing, `check` bind test, `status` reports listener | `piyazche-cli/tests/run_socks5.rs` | end-to-end |
 | Segmentation: empty, below, equal, and above the fragment size; invalid sizes; partial, malformed, oversized, non-TLS, and multi-record input; byte order; no loss or duplication; write counts; delay and shutdown during the delay; write failure reported | `piyazche-net/src/strategy/segmentation.rs` | unit |
 | Segmentation through SOCKS5 with an echo server: exact bytes, counted writes match events, bytes after the ClientHello, non-TLS pass-through, malformed and mid-record close, 200 KB payload, inter-write delay | `piyazche-net/tests/strategy_pipeline.rs` | integration |
-| Coordination: no modules, segmentation alone, SNI and padding refused or dropped, transports always refused, missing capability, unimplemented before capability, documented order, conflicts under both policies, duplicates, determinism | `piyazche-net/src/coordination/plan.rs` | unit |
+| Coordination: no modules, segmentation alone, SNI and padding refused or dropped, enabled-but-unselected transport refused under both policies, WebTunnel selected only via `preferred`, Snowflake refused, missing capability, unimplemented before capability, documented order, conflicts under both policies, duplicates, determinism | `piyazche-net/src/coordination/plan.rs` | unit |
 | Privacy of strategy events: a planted SNI and payload, and destination addresses, absent from every event's debug output | `piyazche-net/tests/privacy.rs` | integration |
 | `check`, `status`, and `run` plan output: applied and dropped states, degrade behaviour, transport refusal, refusal before bind, JSON coordination block | `piyazche-cli/tests/strategy_plan.rs` | end-to-end |
 | Running `run` with strategies: SOCKS5 client to echo server with segmentation on (exact bytes, printed and event counters equal the real writes), segmentation off (no strategy events), SNI under degrade and reject, transport refusal before any bind | `piyazche-cli/tests/strategy_run.rs` | end-to-end |
 | Coordinator at the engine: a refused plan opens no socket to the destination; a valid plan does | `piyazche-net/tests/coordination.rs` | integration |
-| Module state mapping: only segmentation reports `enabled-implemented` | `piyazche-core` unit tests | unit |
+| WebTunnel crypto and framing: SHA-1, base64, and accept-value RFC vectors; masked client frames; frame-reader rules; partial frames; header cap; `wss://` URL parsing; trust-store errors | `piyazche-net/src/outbound/webtunnel/` | unit |
+| WebTunnel end to end: local TLS/WSS echo tunnel; exact byte accounting over a 100 KB payload; Upgrade `Host` target signalling; wrong CA; plaintext service; wrong accept; silent-server timeout; refused port; unusable settings | `piyazche-net/tests/webtunnel.rs` | integration |
+| Module state mapping: only segmentation and webtunnel report `enabled-implemented` | `piyazche-core` unit tests | unit |
 | Event buffer capacity: eviction keeps the newest events, counts drops, never exceeds capacity under 10 000 events, shrinking and growing, sink capacity changes | `piyazche-diagnostics/src/event.rs` | unit |
 | Redaction keys: destination-style names (`destination`, `peer`, `target`, `remote`, `endpoint`) are sensitive; ordinary counters and ids are not | `piyazche-diagnostics/src/redact.rs` | unit |
 | `max_connections`, `max_events`, and the Phase 4 timeouts: defaults, inclusive bounds, out-of-range and zero values rejected, a Phase 1–3 version 1 file unchanged | `piyazche-config/tests/schema.rs` | integration |
@@ -86,7 +88,9 @@ file would appear, and the test fails.
 - Linux aarch64: type-checked only (`cargo check --target aarch64-unknown-linux-gnu`
   with a 1.88.0 standard library). Not linked, not run. Termux: not built or run on a
   device. See `docs/platforms.md`.
-- Health probing, path selection, and transports: not implemented (later phases).
+- Health probing and path selection: not implemented (later phases). Snowflake:
+  not implemented, so only its refusal path is tested. WebTunnel is implemented
+  and tested on loopback only; no real WebTunnel or Tor endpoint was contacted.
 - SNI and padding runtime behaviour: not implemented, so only the refusal and drop
   paths are tested.
 - Signal-based shutdown (SIGINT/Ctrl-C, SIGTERM): not implemented; only stdin-close

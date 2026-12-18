@@ -358,7 +358,7 @@ fn a_coordinator_rejection_opens_no_outbound_socket() {
     destination.set_nonblocking(true).unwrap();
     let port = free_port();
     let config = scratch.config(&format!(
-        "config_version = 1\n[inbound.socks5]\nenabled = true\nlisten_addr = \"127.0.0.1\"\nport = {port}\n[transports.webtunnel]\nenabled = true\nexecutable = \"/nonexistent/webtunnel\"\n"
+        "config_version = 1\n[inbound.socks5]\nenabled = true\nlisten_addr = \"127.0.0.1\"\nport = {port}\n[transports.snowflake]\nenabled = true\nexecutable = \"/nonexistent/snowflake-client\"\n"
     ));
     let output = Command::new(env!("CARGO_BIN_EXE_piyazche"))
         .args(["run", "--config", path_str(&config)])

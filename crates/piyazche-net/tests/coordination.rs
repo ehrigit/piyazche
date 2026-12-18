@@ -27,6 +27,7 @@ fn settings(
 ) -> CoordinationSettings {
     CoordinationSettings {
         enabled_transports: transports,
+        preferred: None,
         strategies,
         policy,
     }
@@ -173,7 +174,10 @@ fn an_enabled_transport_is_refused_under_both_policies_and_yields_no_plan() {
         assert!(issues
             .iter()
             .all(|i| matches!(i.subject, Subject::Transport("transports.webtunnel"))));
-        assert_eq!(issues[0].kind, IssueKind::Unsupported);
+        // WebTunnel exists in this build; without `preferred = "webtunnel"`
+        // the refusal is the explicit not-selected conflict, never a silent
+        // fallback to direct TCP.
+        assert_eq!(issues[0].kind, IssueKind::InvalidParameters);
     }
 }
 

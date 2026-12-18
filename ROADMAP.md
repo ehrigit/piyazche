@@ -378,6 +378,14 @@ The adapter must distinguish “process started” from “transport ready” an
 
 ### 3.2 WebTunnel module
 
+- **Status (Phase 8):** delivered as an in-process transport in
+  `piyazche_net::outbound::webtunnel` (config `transports.webtunnel`:
+  `enabled` + `wss_url` + optional `ca_file`, selected only via
+  `selection.preferred = "webtunnel"`). The external
+  `piyazche-transport-webtunnel` adapter and its executable validation were
+  **not** adopted; see `docs/adr/0004` and
+  `docs/reports/phase-8-webtunnel-transport.md`. The remaining bullets below
+  describe that deferred external-adapter work.
 - Implement a dedicated `piyazche-transport-webtunnel` adapter.
 - Support independent `enabled` configuration.
 - Validate bridge/configuration requirements.

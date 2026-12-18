@@ -6,9 +6,13 @@
 //! selection and traffic strategies are separate concepts, and both are checked
 //! here.
 //!
-//! Phase 3 implements one transport (direct TCP) and one strategy
-//! (segmentation). Enabled transports are always refused. SNI and padding are
-//! refused, or dropped under the degrade policy, and reported either way.
+//! Two transports exist in this build: direct TCP (the default) and the
+//! webtunnel bridge, which configuration must select explicitly with
+//! `selection.preferred = "webtunnel"`. A transport that is enabled but not
+//! selected, or not implemented at all, refuses the plan; nothing ever falls
+//! back to direct TCP silently. One strategy (segmentation) runs; SNI and
+//! padding are refused, or dropped under the degrade policy, and reported
+//! either way.
 
 mod interface;
 mod plan;
@@ -20,6 +24,7 @@ pub use interface::{
 pub use plan::{
     invalid_parameters, CoordinationSettings, ExecutionPlan, Fallback, StrategyRequest,
     StrategyState, UnsupportedPolicy, CONFLICTS, MISSING_CAPABILITY, TRANSPORT_NOT_IMPLEMENTED,
+    TRANSPORT_NOT_SELECTED, WEBTUNNEL_PATH, WEBTUNNEL_PREFERRED,
 };
 
 /// The coordinator used by the listener: a validated plan, shared by every

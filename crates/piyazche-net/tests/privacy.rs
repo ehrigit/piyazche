@@ -172,6 +172,7 @@ fn strategy_events_never_carry_planted_sni_or_payload() {
     let echo = Echo::start(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST)).expect("echo server");
     let plan = ExecutionPlan::build(&CoordinationSettings {
         enabled_transports: Vec::new(),
+        preferred: None,
         strategies: vec![
             StrategyRequest::Sni,
             StrategyRequest::Segmentation(SegmentationSettings::new(16, 0).unwrap()),

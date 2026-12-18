@@ -29,11 +29,14 @@ guess.
 - **reserved**: part of the schema for a later phase. It is checked and kept, but
   has no effect.
 
-Enabling a transport is always refused: `run` and `check` exit 4 and say so, under
-either policy. Enabling a strategy is decided by the coordinator (see below). Nothing
-is started, and nothing is silently ignored.
+Transport status depends on the transport. Enabling `transports.snowflake` is
+always refused: `run` and `check` exit 4 and say so, under either policy.
+`transports.webtunnel` is implemented and runs only when the coordinator selects
+it (`selection.preferred = "webtunnel"`); enabling it without selecting it
+refuses the plan with exit 3 instead. Enabling a strategy is decided by the
+coordinator (see below). Nothing is started, and nothing is silently ignored.
 
-| Section | Status in Phase 3 |
+| Section | Status |
 |---|---|
 | `config_version` | implemented |
 | `logging` | implemented |
@@ -44,7 +47,8 @@ is started, and nothing is silently ignored.
 | `health` | validated only (probing is later) |
 | `selection` | validated only (selection is later) |
 | `paths` | validated only (reserved) |
-| `transports.webtunnel`, `transports.snowflake` | validated only; enabling them makes `run` and `check` exit 4 |
+| `transports.webtunnel` | implemented: in-process WebSocket-over-TLS bridge; runs only when selected with `selection.preferred = "webtunnel"`; enabled but not selected refuses with exit 3 |
+| `transports.snowflake` | validated only; enabling it makes `run` and `check` exit 4 |
 | `strategies.segmentation` | implemented: application-level ClientHello write splitting |
 | `strategies.sni`, `strategies.padding` | validated; enabling them is reported as not implemented (exit 4 under `reject`; under `degrade` the strategy is dropped and listed as `strategy.unsupported`, and the other strategies still run) |
 
@@ -175,17 +179,31 @@ Conflicts:
 - `preferred` names a transport that is not enabled.
 - `mode = "manual"` with `fallback_enabled = true`.
 
-### `[transports.webtunnel]` and `[transports.snowflake]`
+### `[transports.webtunnel]`
 
-Each transport is an independent toggle. Both default to disabled.
+An in-process WebSocket-over-TLS bridge; there is no external executable.
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `enabled` | boolean | `false` | |
+| `wss_url` | string | unset | `wss://` URL: host (name or IP), optional port, path and query. **Required when `enabled = true`**; validated whenever it is present, even while disabled. |
+| `ca_file` | string | unset | absolute path to extra CA certificates in PEM form. Optional; when set, it must contain at least one parseable certificate. |
+
+The coordinator selects this transport only when `selection.preferred = "webtunnel"`.
+Enabling it without selecting it refuses the plan (`run` and `check` exit 3) and
+nothing starts; it never falls back silently to direct TCP. See `docs/adr/0004`
+and `docs/reports/phase-8-webtunnel-transport.md`.
+
+### `[transports.snowflake]`
+
+Not implemented. Enabling it makes `run` and `check` exit 4 and nothing starts.
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
 | `enabled` | boolean | `false` | |
 | `executable` | string | unset | absolute path. **Required when `enabled = true`.** |
 
-No bridge line or credential belongs in this file. Enabling a transport here does
-not start it. `run` and `check` exit with code 4 instead.
+No bridge line belongs in this file.
 
 All strategies default to `enabled = false`. Parameters are checked even when a
 strategy is disabled.
@@ -290,8 +308,10 @@ piyazche run --config config/example.toml
 ```
 
 1. The configuration is loaded and validated.
-2. The coordination plan is built. A transport that is enabled, or any strategy
-   refused under `reject`, makes `run` exit 4 and nothing starts.
+2. The coordination plan is built. A plan that cannot run — Snowflake enabled,
+   WebTunnel enabled but not selected, or any strategy refused under `reject` —
+   makes `run` exit before anything starts (exit 4, or exit 3 for a configuration
+   conflict such as an enabled-but-unselected WebTunnel) and nothing binds.
 3. If `inbound.socks5.enabled` is `false`, `run` says that no inbound service is
    enabled and exits 5. Nothing is started.
 4. The listener binds. If the bind fails (for example, the port is in use), `run`

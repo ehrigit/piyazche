@@ -24,6 +24,12 @@ against any real middlebox. Read the status table before relying on any feature.
 - SOCKS5 (RFC 1928) inbound: version 5, no authentication, `CONNECT` only, IPv4,
   IPv6, and domain names; handshake and idle timeouts; loopback-only bind
 - Direct TCP outbound with connect timeout and bidirectional relay
+- WebTunnel transport (`transports.webtunnel`): an in-process WebSocket-over-TLS
+  bridge, selected explicitly with `selection.preferred = "webtunnel"`; the SOCKS
+  destination travels in the Upgrade `Host` header. Not the external WebTunnel
+  executable adapter and not claimed to be wire-compatible with the Tor
+  WebTunnel pluggable transport (see `docs/adr/0004` and
+  `docs/reports/phase-8-webtunnel-transport.md`)
 - `piyazche status`: actual configured and listening state (text or JSON)
 - `piyazche check`: validates the configuration and bind-tests the listener. It makes
   no external requests and keeps no listener open
@@ -56,9 +62,10 @@ against any real middlebox. Read the status table before relying on any feature.
 
 - Endpoint probing and health monitoring (`health`), and path selection. Health
   settings are validated only.
-- WebTunnel and Snowflake transports (`transports.*`): may be enabled in config,
-  but they are always refused (even under `degrade`) and nothing is started. Tor
-  transport integration is not implemented either.
+- Snowflake transport (`transports.snowflake`): may be enabled in config, but it
+  is always refused (even under `degrade`) and nothing is started. The external
+  transport executable adapters (including ROADMAP's
+  `piyazche-transport-webtunnel`) are not implemented either.
 - SNI rewriting (`strategies.sni`): reported as not implemented. Nothing is rewritten
   or spoofed.
 - Padding (`strategies.padding`): reported as not implemented. Direct TCP has no
@@ -81,7 +88,8 @@ Implementation status in this build:
 | TLS ClientHello segmentation (application-level write splitting) | Implemented |
 | SNI rewriting | NotImplemented |
 | Padding | NotImplemented |
-| WebTunnel and Snowflake transports | Unsupported (refused when enabled) |
+| WebTunnel transport (in-process WebSocket over TLS) | Implemented |
+| Snowflake transport | Unsupported (refused when enabled) |
 | Signal shutdown (SIGINT/SIGTERM) | NotImplemented |
 
 Every future module defaults to `enabled = false`.
@@ -115,7 +123,7 @@ standard input to stop.
 
 Delivered phases: 1 core, configuration, and CLI; 2 SOCKS5 inbound, direct TCP outbound,
 and relay; 3 coordination and strategies; 4 fault tolerance, resource bounds, stability,
-and cross-platform readiness.
+and cross-platform readiness; 8 WebTunnel transport (in-process WebSocket over TLS).
 
 - [`docs/configuration.md`](docs/configuration.md): every setting, default, and rule
 - [`config/example.toml`](config/example.toml): documented example configuration
@@ -124,10 +132,12 @@ and cross-platform readiness.
 - [`docs/platforms.md`](docs/platforms.md): tested, checked, and NOT VERIFIED platforms
 - [`CHANGELOG.md`](CHANGELOG.md): changes, implemented and unsupported capabilities, and
   known limitations
-- [`docs/reports/`](docs/reports/): Phase 6 verification and the final project report
+- [`docs/reports/`](docs/reports/): Phase 6 verification, the final project
+  report, and the Phase 8 WebTunnel report
 - [`ROADMAP.md`](ROADMAP.md): planning document. Its phase numbers differ from the
   delivered phases; see the alignment note at its top.
-- [`docs/adr/`](docs/adr/): architecture decisions. 0001, 0003, and 0005 are accepted.
+- [`docs/adr/`](docs/adr/): architecture decisions. 0001, 0003, 0004 (WebTunnel,
+  accepted in part), and 0005 are accepted.
   0002 is accepted for Phases 2 and 3 (`std::net` with threads, no async runtime).
   0005 records the Phase 3 strategy and coordination decisions, including why
   segmentation is application-level only. 0004 is proposed and not yet decided.

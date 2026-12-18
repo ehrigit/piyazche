@@ -159,8 +159,22 @@ impl UnsupportedCombination {
 /// `[transports]`
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Transports {
-    pub webtunnel: TransportConfig,
+    pub webtunnel: WebTunnelConfig,
     pub snowflake: TransportConfig,
+}
+
+/// `[transports.webtunnel]`. The in-process WebSocket-over-TLS bridge.
+/// Disabled by default. There is no executable: this build dials the tunnel
+/// itself, so a stray `executable` key is rejected as unknown rather than
+/// silently ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebTunnelConfig {
+    pub enabled: bool,
+    /// `wss://` endpoint of the tunnel server. Required when enabled.
+    pub wss_url: Option<String>,
+    /// Absolute path to an extra PEM bundle of trust anchors appended to the
+    /// system roots. Optional.
+    pub ca_file: Option<String>,
 }
 
 /// Settings shared by every external transport module. Disabled by default.

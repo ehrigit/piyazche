@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use piyazche_net::coordination::{Coordination, Coordinator, ExecutionPlan};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
-use piyazche_net::outbound::OutboundEngine;
+use piyazche_net::outbound::{OutboundEngine, WebTunnelSettings};
 use piyazche_net::{Event, ServeSummary, Shutdown};
 
 pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -146,6 +146,40 @@ impl Harness {
             coordination,
         )
         .expect("start SOCKS5 server")
+    }
+
+    /// Starts the server with an engine prepared for the webtunnel transport:
+    /// the plan selects webtunnel, `settings` carries the tunnel URL and
+    /// trust material, and `connect_timeout` bounds the tunnel handshake.
+    pub fn start_with_webtunnel(
+        plan: ExecutionPlan,
+        settings: WebTunnelSettings,
+        connect_timeout: Duration,
+    ) -> Self {
+        let config = ServerConfig {
+            listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            max_connections: 64,
+            handshake_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(30),
+        };
+        let engine = OutboundEngine::new(Arc::new(Coordinator::new(plan)), connect_timeout)
+            .with_webtunnel(settings);
+        let server = Socks5Server::bind(config, engine).expect("start SOCKS5 server");
+        let addr = server.local_addr().expect("listener address");
+        let shutdown = Shutdown::new();
+        let (sender, events) = mpsc::channel();
+        let flag = shutdown.clone();
+        let join = thread::spawn(move || {
+            server.serve(&flag, move |event| {
+                let _ = sender.send(event);
+            })
+        });
+        Self {
+            addr,
+            shutdown,
+            events,
+            join: Some(join),
+        }
     }
 
     pub fn try_start_with(
