@@ -65,8 +65,8 @@ fallback_enabled = true
 unsupported_combination = "reject"
 
 # Transports are independent and disabled by default. Enabling one is
-# validated, but no transport is implemented in Phase 1, so it is reported
-# as "enabled, not implemented" and never started.
+# validated, but no transport is implemented in this build, so it is refused
+# and never started.
 [transports.webtunnel]
 enabled = false
 # executable = "/absolute/path/to/transport/executable"   # required when enabled = true

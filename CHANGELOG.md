@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to piyazche are recorded here. The crate version is `0.1.0`
+(`Cargo.toml`). **No release has been tagged, built as a release artifact, signed, or
+published.** The release is blocked; see `docs/reports/final-project-completion.md`.
+
+## [Unreleased] — candidate, not released
+
+### Implemented and tested in this build
+
+- Local SOCKS5 inbound listener: CONNECT over IPv4, IPv6, and domain names, no
+  authentication, loopback only (refused for public addresses in configuration and at
+  bind time).
+- Direct TCP outbound connections, with a connect and name-lookup timeout.
+- Bidirectional relay with idle timeout, half-close handling, and shutdown.
+- Coordinator and execution plan: validates enabled modules before any listener binds;
+  `reject` and `degrade` policies for unsupported combinations.
+- Application-level TLS ClientHello segmentation: splits the first ClientHello record
+  into several application writes. Bytes are unchanged. It is not TCP packet
+  segmentation, and no packet boundary is promised.
+- Versioned TOML configuration with validation, defaults, and documented ranges.
+- `config validate`, `check`, `status`, `run`, and `diagnostics` commands with
+  documented exit codes.
+- Local, bounded event buffer (`diagnostics.max_events`) with drop-oldest eviction and
+  a count; diagnostics are never uploaded (`upload = "never"` is the only accepted value).
+- Centralized redaction of destinations, hostnames, endpoints, and payloads from logs,
+  events, and reports (see `docs/diagnostics.md`).
+- Resource bounds: `max_connections`, handshake and idle timeouts, resolver concurrency
+  limit, fixed SOCKS5 and ClientHello buffer limits, and relay buffer size.
+- Stop by closing standard input (`run`).
+
+### Not implemented (declared, refused or reported; never silently active)
+
+- SNI manipulation (`strategies.sni`): not implemented. Enabling it is refused under
+  `reject` and dropped and reported under `degrade`.
+- Padding (`strategies.padding`): not implemented.
+- WebTunnel and Snowflake transports (`transports.*`): unsupported. Each has an
+  independent toggle, and enabling either is always refused.
+- Adaptive fallback and health probing (`fallback_enabled`, `health`): validated only.
+  No fallback runs and no probe is sent.
+- SIGINT/SIGTERM handling: not implemented. Ctrl-C ends the process without draining
+  connections.
+- SOCKS5 `BIND` and `UDP ASSOCIATE`: refused with reply `0x07`.
+
+### Known limitations
+
+- Termux (Android, aarch64): owner-reported build and clippy PASS and CLI execution, but
+  **three crate tests fail on Termux**. Their investigation is open. See
+  `docs/reports/phase-6-final-verification.md` and `docs/reports/final-project-completion.md`.
+- Linux aarch64: type-checked only. Not linked or run in this project's records.
+- Benchmarks: none recorded. No throughput, latency, CPU, or memory measurement exists.
+- Continuous integration and a real `rustfmt` check: not verified for this release.
+- Relay and resolver limits: a hung name lookup cannot be cancelled, so its helper
+  thread lasts until the system call returns. Threads are bounded by the resolver limit.
+- A panicked relay thread cannot report its byte count, so the count can be low for that
+  direction.
+- No licence has been chosen for this repository. Do not distribute it until the owner
+  states one.
+- No security certification has been performed, and no claim is made that the software
+  avoids detection or blocking.
