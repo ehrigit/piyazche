@@ -547,13 +547,16 @@ pub struct PathRuntime {
 
 impl PathRuntime {
     /// Builds the runtime: registers direct TCP always, webtunnel when
-    /// enabled. Registry capacity is fixed; registration failures are
-    /// construction errors.
+    /// enabled, and arti when enabled in `arti-transport` builds. Registry
+    /// capacity is fixed; registration failures are construction errors.
     pub fn new(config: PathRuntimeConfig) -> Result<Self, RegistryError> {
         let registry = PathRegistry::standard();
         registry.register(PathRecord::new(PathId::Direct))?;
         if config.webtunnel_enabled {
             registry.register(PathRecord::new(PathId::WebTunnel))?;
+        }
+        if config.arti_enabled && cfg!(feature = "arti-transport") {
+            registry.register(PathRecord::new(PathId::Arti))?;
         }
         let probe_gate =
             ProbeGate::new(usize::try_from(config.health.max_concurrent_probes).unwrap_or(1));

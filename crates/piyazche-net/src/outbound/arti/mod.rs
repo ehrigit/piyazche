@@ -484,14 +484,18 @@ fn bridge<S>(
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let mut local = tokio::net::TcpStream::from_std(local).map_err(map_local_failure)?;
+    // tokio's from_std requires a non-blocking socket and a runtime
+    // context; the conversion therefore happens inside block_on below.
+    local.set_nonblocking(true).map_err(map_local_failure)?;
     let mut stream = Box::pin(stream);
     let runtime = Arc::clone(runtime);
     thread::Builder::new()
         .name("piyazche-arti-bridge".into())
         .spawn(move || {
             runtime.block_on(async move {
-                let _ = tokio::io::copy_bidirectional(&mut stream, &mut local).await;
+                if let Ok(mut local) = tokio::net::TcpStream::from_std(local) {
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut local).await;
+                }
             });
         })
         .map_err(map_local_failure)?;
