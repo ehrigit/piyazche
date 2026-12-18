@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const NOT_IMPLEMENTED: i32 = 4;
+const CONFIG: i32 = 3;
 const OK: i32 = 0;
 
 fn scratch(name: &str, contents: &str) -> PathBuf {
@@ -83,14 +84,43 @@ fn check_degrade_runs_segmentation_and_reports_sni_as_dropped() {
 }
 
 #[test]
-fn an_enabled_transport_is_refused_even_under_degrade() {
+fn an_unimplemented_transport_is_refused_even_under_degrade() {
     let path = scratch(
         "transport-degrade",
-        "[selection]\nunsupported_combination = \"degrade\"\n[transports.webtunnel]\nenabled = true\nexecutable = \"/nonexistent/webtunnel-client\"\n",
+        "[selection]\nunsupported_combination = \"degrade\"\n[transports.snowflake]\nenabled = true\nexecutable = \"/nonexistent/snowflake-client\"\n",
     );
     let output = piyazche(&["check", "--config", path.to_str().unwrap()]);
     assert_eq!(code(&output), NOT_IMPLEMENTED, "{}", stdout(&output));
-    assert!(stdout(&output).contains("transports.webtunnel"));
+    assert!(stdout(&output).contains("transports.snowflake"));
+}
+
+#[test]
+fn webtunnel_enabled_but_not_selected_is_refused_as_a_configuration_problem() {
+    // The bridge exists in this build; enabling it without selecting it is
+    // a configuration conflict, never a silent fallback to direct TCP.
+    let path = scratch(
+        "webtunnel-unselected",
+        "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/\"\n",
+    );
+    let output = piyazche(&["check", "--config", path.to_str().unwrap()]);
+    assert_eq!(code(&output), CONFIG, "{}", stdout(&output));
+    let text = stdout(&output);
+    assert!(text.contains("transports.webtunnel"), "{text}");
+    assert!(text.contains("not selected"), "{text}");
+    assert!(text.contains("invalid configuration"), "{text}");
+}
+
+#[test]
+fn webtunnel_selected_by_preferred_plans_the_tunnel_transport() {
+    let path = scratch(
+        "webtunnel-selected",
+        "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/secret\"\n[selection]\nmode = \"manual\"\npreferred = \"webtunnel\"\nfallback_enabled = false\n",
+    );
+    let output = piyazche(&["check", "--config", path.to_str().unwrap()]);
+    assert_eq!(code(&output), OK, "{}", stdout(&output));
+    let text = stdout(&output);
+    assert!(text.contains("transport webtunnel"), "{text}");
+    assert!(text.contains("plan ready"), "{text}");
 }
 
 #[test]

@@ -385,17 +385,17 @@ fn sni_under_reject_refuses_run_before_anything_binds() {
 fn an_enabled_transport_is_refused_by_run_before_the_port_is_bound() {
     let scratch = Scratch::new("transport");
     let port = free_port();
-    let exe = scratch.0.join("webtunnel-client");
+    let exe = scratch.0.join("snowflake-client");
     let config = scratch.config(&format!(
         "config_version = 1\n[inbound.socks5]\nenabled = true\nlisten_addr = \"127.0.0.1\"\nport = {port}\n\
-         [transports.webtunnel]\nenabled = true\nexecutable = \"{}\"\n",
+         [transports.snowflake]\nenabled = true\nexecutable = \"{}\"\n",
         exe.display()
     ));
     // Degrade must not change this: transports are never silently replaced.
     let config_degrade = scratch.config(&format!(
         "config_version = 1\n[selection]\nunsupported_combination = \"degrade\"\n\
          [inbound.socks5]\nenabled = true\nlisten_addr = \"127.0.0.1\"\nport = {port}\n\
-         [transports.webtunnel]\nenabled = true\nexecutable = \"{}\"\n",
+         [transports.snowflake]\nenabled = true\nexecutable = \"{}\"\n",
         exe.display()
     ));
     for file in [&config, &config_degrade] {
@@ -403,7 +403,7 @@ fn an_enabled_transport_is_refused_by_run_before_the_port_is_bound() {
         assert_eq!(output.status.code(), Some(NOT_IMPLEMENTED));
         assert!(!text(&output.stdout).contains("listening"));
         assert!(!text(&output.stderr).contains("net.listening"));
-        assert!(text(&output.stderr).contains("transports.webtunnel"));
+        assert!(text(&output.stderr).contains("transports.snowflake"));
         assert!(
             !exe.exists(),
             "no transport executable may be started or created"

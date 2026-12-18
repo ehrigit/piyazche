@@ -279,19 +279,23 @@ fn status_json_lists_modules_with_stable_keys() {
 }
 
 #[test]
-fn enabled_transport_is_reported_as_not_implemented_not_running() {
+fn enabled_webtunnel_is_reported_as_implemented() {
+    // The in-process webtunnel bridge exists in this build; status must say
+    // so instead of "enabled-not-implemented" (snowflake still says that).
     let scratch = Scratch::new("enabled");
-    let exe = scratch.dir.join("webtunnel-client");
     let path = scratch.file(
         "enabled.toml",
-        &with_version(&format!(
-            "[transports.webtunnel]\nenabled = true\nexecutable = \"{}\"\n",
-            path_str(&exe)
-        )),
+        &with_version(
+            "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/secret\"\n",
+        ),
     );
     let output = piyazche(&["status", "--config", path_str(&path)]);
     assert_eq!(code(&output), OK);
-    assert!(stdout(&output).contains("transports.webtunnel (transport): enabled-not-implemented"));
+    assert!(
+        stdout(&output).contains("transports.webtunnel (transport): enabled-implemented"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]
@@ -509,9 +513,10 @@ fn validation_failure_prevents_any_external_process_from_starting() {
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Valid executable reference, but an invalid setting elsewhere.
+    // Valid executable reference, but an invalid setting elsewhere. Snowflake
+    // is the transport that still names an external executable.
     let config = with_version(&format!(
-        "[transports.webtunnel]\nenabled = true\nexecutable = \"{}\"\n[health]\nconnect_timeout_ms = 1\n",
+        "[transports.snowflake]\nenabled = true\nexecutable = \"{}\"\n[health]\nconnect_timeout_ms = 1\n",
         path_str(&script)
     ));
     let path = scratch.file("invalid-elsewhere.toml", &config);
@@ -538,7 +543,7 @@ fn enabled_module_is_never_started_even_when_its_executable_exists() {
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let config = with_version(&format!(
-        "[transports.webtunnel]\nenabled = true\nexecutable = \"{}\"\n",
+        "[transports.snowflake]\nenabled = true\nexecutable = \"{}\"\n",
         path_str(&script)
     ));
     let path = scratch.file("enabled.toml", &config);
@@ -546,10 +551,7 @@ fn enabled_module_is_never_started_even_when_its_executable_exists() {
         let output = piyazche(&[command, "--config", path_str(&path)]);
         assert_eq!(code(&output), NOT_IMPLEMENTED, "{command}");
     }
-    assert!(
-        !marker.exists(),
-        "an enabled module must not be started in Phase 1"
-    );
+    assert!(!marker.exists(), "an enabled module must never be started");
 }
 
 #[test]

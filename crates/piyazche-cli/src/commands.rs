@@ -21,11 +21,11 @@ use piyazche_diagnostics::{
 };
 use piyazche_net::coordination::{
     CoordinationSettings, Coordinator, ExecutionPlan, Issue, IssueKind, StrategyRequest,
-    StrategyState, Subject, UnsupportedPolicy,
+    StrategyState, Subject, Transport, UnsupportedPolicy,
 };
 use piyazche_net::health::{self, ListenerCheck};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
-use piyazche_net::outbound::OutboundEngine;
+use piyazche_net::outbound::{OutboundEngine, WebTunnelSettings};
 use piyazche_net::strategy::segmentation::SegmentationSettings;
 use piyazche_net::{EndReason, Event, Shutdown, StrategyId};
 
@@ -38,7 +38,8 @@ const DEFAULT_EVENT_CAPACITY: usize = 256;
 pub(crate) const LIMITATIONS: &[&str] = &[
     "This build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
     "Direct TCP is not circumvention. Path selection and health probing are not implemented.",
-    "WebTunnel and Snowflake transports are not implemented; enabling them is refused, never simulated.",
+    "WebTunnel is an in-process WebSocket-over-TLS bridge selected with selection.preferred = \"webtunnel\"; it signals the destination in the Upgrade Host header and is not the external WebTunnel executable adapter.",
+    "The Snowflake transport is not implemented; enabling it is refused, never simulated.",
     "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
     "Endpoint health probing is not implemented; check bind-tests the local listener only.",
     "Only Linux x86_64 is a verified target; Linux aarch64 and Termux are not verified.",
@@ -206,6 +207,7 @@ fn coordination_settings(config: &Config) -> Result<CoordinationSettings, Vec<Is
     };
     Ok(CoordinationSettings {
         enabled_transports: transports,
+        preferred: config.selection.preferred.clone(),
         strategies,
         policy,
     })
@@ -881,10 +883,40 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
         handshake_timeout: Duration::from_millis(u64::from(s.handshake_timeout_ms)),
         idle_timeout: Duration::from_secs(u64::from(s.idle_timeout_secs)),
     };
-    let engine = OutboundEngine::new(
-        Arc::new(Coordinator::new(plan.clone())),
-        Duration::from_millis(u64::from(config.outbound.connect_timeout_ms)),
-    );
+    let engine = {
+        let base = OutboundEngine::new(
+            Arc::new(Coordinator::new(plan.clone())),
+            Duration::from_millis(u64::from(config.outbound.connect_timeout_ms)),
+        );
+        match plan.transport() {
+            Transport::Direct => base,
+            Transport::WebTunnel => {
+                // The plan selected the tunnel, so configuration guaranteed
+                // `wss_url`. Trust material is loaded here, before the
+                // listener binds: a tunnel that cannot verify its server
+                // never starts.
+                let Some(url) = config.transports.webtunnel.wss_url.as_deref() else {
+                    sink.emit(LogLevel::Error, "config.webtunnel_incomplete", &[]);
+                    write_line(
+                        sink.writer(),
+                        "piyazche: webtunnel is selected but wss_url is missing",
+                    );
+                    return ErrorCategory::Config.exit_code();
+                };
+                match WebTunnelSettings::new(url, config.transports.webtunnel.ca_file.as_deref()) {
+                    Ok(settings) => base.with_webtunnel(settings),
+                    Err(error) => {
+                        sink.emit(LogLevel::Error, "config.webtunnel_unusable", &[]);
+                        write_line(
+                            sink.writer(),
+                            &format!("piyazche: webtunnel configuration cannot be used: {error}"),
+                        );
+                        return ErrorCategory::Config.exit_code();
+                    }
+                }
+            }
+        }
+    };
 
     let server = match Socks5Server::bind(server_config, engine) {
         Ok(server) => server,

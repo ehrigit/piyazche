@@ -186,12 +186,13 @@ impl ModuleId {
 
     /// Whether this build contains a runtime implementation of the module.
     ///
-    /// Phase 3 implements one strategy: segmentation (application-level write
-    /// splitting). Everything else is reported as not implemented. A module
-    /// must never be reported as working unless this returns true and its
-    /// tests pass.
+    /// This build implements the webtunnel transport (the in-process
+    /// WebSocket-over-TLS bridge) and the segmentation strategy
+    /// (application-level write splitting). Everything else is reported as
+    /// not implemented. A module must never be reported as working unless
+    /// this returns true and its tests pass.
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::Segmentation)
+        matches!(self, Self::WebTunnel | Self::Segmentation)
     }
 }
 
@@ -276,16 +277,17 @@ mod tests {
     }
 
     #[test]
-    fn only_segmentation_is_implemented_and_states_follow_that() {
+    fn implemented_modules_report_enabled_states_and_the_rest_do_not() {
         for id in ModuleId::ALL {
             assert_eq!(ModuleState::for_module(id, false), ModuleState::Disabled);
-            let expected = if id == ModuleId::Segmentation {
+            let implemented = matches!(id, ModuleId::WebTunnel | ModuleId::Segmentation);
+            let expected = if implemented {
                 ModuleState::EnabledImplemented
             } else {
                 ModuleState::EnabledNotImplemented
             };
             assert_eq!(ModuleState::for_module(id, true), expected, "{}", id.name());
-            assert_eq!(id.is_implemented(), id == ModuleId::Segmentation);
+            assert_eq!(id.is_implemented(), implemented, "{}", id.name());
         }
     }
 

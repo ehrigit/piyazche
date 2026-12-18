@@ -4,11 +4,15 @@ use crate::outbound::Destination;
 use crate::strategy::segmentation::SegmentationSettings;
 use crate::strategy::{Capability, StrategyId};
 
-/// How a connection is carried. Only direct TCP exists in this build.
+/// How a connection is carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     /// Ordinary TCP from this host to the destination.
     Direct,
+    /// In-process WebSocket-over-TLS tunnel: TCP to a configured `wss://`
+    /// endpoint, TLS, an HTTP Upgrade to RFC 6455, then the stream carried
+    /// as WebSocket binary frames.
+    WebTunnel,
 }
 
 impl Transport {
@@ -16,13 +20,18 @@ impl Transport {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Direct => "direct_tcp",
+            Self::WebTunnel => "webtunnel",
         }
     }
 
     /// What this transport can provide to strategies.
+    ///
+    /// WebTunnel carries the first flight on the local socket exactly as
+    /// Direct does, so segmentation still splits the opening writes; the
+    /// tunnel wraps whatever reaches it in TLS records and WebSocket frames.
     pub const fn capabilities(self) -> &'static [Capability] {
         match self {
-            Self::Direct => &[
+            Self::Direct | Self::WebTunnel => &[
                 Capability::ClientHelloAccess,
                 Capability::StreamWriteControl,
             ],
@@ -65,7 +74,8 @@ pub enum IssueKind {
     Unsupported,
     /// Two requested strategies cannot be combined safely.
     Conflict,
-    /// A parameter is outside its allowed range.
+    /// A parameter is outside its allowed range, or two configured modules
+    /// combine into a plan this build refuses.
     InvalidParameters,
 }
 

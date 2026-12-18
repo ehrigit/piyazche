@@ -42,6 +42,7 @@ fn client_hello(total_extension_bytes: usize) -> Vec<u8> {
 fn segmentation_plan(size: u32, delay_ms: u32) -> ExecutionPlan {
     ExecutionPlan::build(&CoordinationSettings {
         enabled_transports: Vec::new(),
+        preferred: None,
         strategies: vec![StrategyRequest::Segmentation(
             SegmentationSettings::new(size, delay_ms).unwrap(),
         )],
@@ -179,6 +180,7 @@ fn sni_under_reject_is_refused_before_any_connection_is_opened() {
     };
     let issues = ExecutionPlan::build(&CoordinationSettings {
         enabled_transports: Vec::new(),
+        preferred: None,
         strategies: vec![StrategyRequest::Sni],
         policy: UnsupportedPolicy::Reject,
     })
@@ -190,6 +192,7 @@ fn sni_under_reject_is_refused_before_any_connection_is_opened() {
     // Under degrade, the same request runs without SNI and reports it.
     let plan = ExecutionPlan::build(&CoordinationSettings {
         enabled_transports: Vec::new(),
+        preferred: None,
         strategies: vec![StrategyRequest::Sni],
         policy: UnsupportedPolicy::Degrade,
     })

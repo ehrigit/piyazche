@@ -20,9 +20,18 @@ use super::interface::{ConnectionPlan, Issue, IssueKind, Subject, Transport, INV
 use crate::strategy::segmentation::SegmentationSettings;
 use crate::strategy::{catalog, Descriptor, StrategyId, Support};
 
-/// Fixed text for a transport that is enabled in configuration.
+/// Fixed text for a transport that is enabled in configuration but has no
+/// implementation in this build.
 pub const TRANSPORT_NOT_IMPLEMENTED: &str =
     "transports are not implemented in this build; an enabled transport is refused, never started or simulated";
+/// Fixed text for an implemented transport that configuration enables but
+/// does not select.
+pub const TRANSPORT_NOT_SELECTED: &str =
+    "the transport is enabled but not selected; set selection.preferred = \"webtunnel\" with mode \"manual\" or \"prefer\", or disable the transport";
+/// The configuration path of the webtunnel transport.
+pub const WEBTUNNEL_PATH: &str = "transports.webtunnel";
+/// The `selection.preferred` value that selects the webtunnel transport.
+pub const WEBTUNNEL_PREFERRED: &str = "webtunnel";
 /// Fixed text for a strategy that needs a capability the path lacks.
 pub const MISSING_CAPABILITY: &str =
     "the transport does not provide a capability this strategy requires";
@@ -87,6 +96,9 @@ impl StrategyRequest {
 pub struct CoordinationSettings {
     /// Configuration paths of enabled transports, such as `transports.webtunnel`.
     pub enabled_transports: Vec<&'static str>,
+    /// `selection.preferred` from configuration: an endpoint id or the name
+    /// of a transport. `None` under mode `auto`.
+    pub preferred: Option<String>,
     /// Enabled strategies, in any order.
     pub strategies: Vec<StrategyRequest>,
     pub policy: UnsupportedPolicy,
@@ -123,9 +135,11 @@ pub struct ExecutionPlan {
 }
 
 impl ExecutionPlan {
-    /// Builds a plan from the real strategy catalog.
+    /// Builds a plan from the real strategy catalog after selecting the
+    /// transport configuration asks for.
     pub fn build(settings: &CoordinationSettings) -> Result<Self, Vec<Issue>> {
-        build_with(settings, &catalog(), Transport::Direct)
+        let transport = select_transport(settings)?;
+        build_with(settings, &catalog(), transport)
     }
 
     /// The baseline plan: direct TCP and no strategies.
@@ -206,27 +220,53 @@ impl ExecutionPlan {
     }
 }
 
-/// Builds a plan against an explicit catalog and transport. The public
-/// [`ExecutionPlan::build`] uses the real catalog. Tests use other catalogs.
-pub(crate) fn build_with(
-    settings: &CoordinationSettings,
-    catalog: &[Descriptor],
-    transport: Transport,
-) -> Result<ExecutionPlan, Vec<Issue>> {
-    let transport_issues: Vec<Issue> = settings
+/// Selects the transport for every connection, or refuses the plan with every
+/// transport problem found.
+///
+/// Rules, in order:
+/// 1. A transport this build does not implement is refused under either
+///    policy; it is never started or simulated.
+/// 2. An enabled transport is never dropped silently: webtunnel must be the
+///    transport `selection.preferred` names, or the plan is refused.
+/// 3. With no enabled transport the plan is direct TCP, exactly as before.
+fn select_transport(settings: &CoordinationSettings) -> Result<Transport, Vec<Issue>> {
+    let mut issues: Vec<Issue> = settings
         .enabled_transports
         .iter()
+        .filter(|&&path| path != WEBTUNNEL_PATH)
         .map(|&path| Issue {
             subject: Subject::Transport(path),
             kind: IssueKind::Unsupported,
             reason: TRANSPORT_NOT_IMPLEMENTED,
         })
         .collect();
-    if !transport_issues.is_empty() {
-        // Transports are never degraded: falling back would change the path.
-        return Err(transport_issues);
+    if settings.enabled_transports.contains(&WEBTUNNEL_PATH) {
+        if settings.preferred.as_deref() == Some(WEBTUNNEL_PREFERRED) && issues.is_empty() {
+            return Ok(Transport::WebTunnel);
+        }
+        if settings.preferred.as_deref() != Some(WEBTUNNEL_PREFERRED) {
+            issues.push(Issue {
+                subject: Subject::Transport(WEBTUNNEL_PATH),
+                kind: IssueKind::InvalidParameters,
+                reason: TRANSPORT_NOT_SELECTED,
+            });
+        }
     }
+    if issues.is_empty() {
+        Ok(Transport::Direct)
+    } else {
+        Err(issues)
+    }
+}
 
+/// Builds a plan against an explicit catalog and transport. The public
+/// [`ExecutionPlan::build`] uses the real catalog and selects the transport
+/// first. Tests use other catalogs.
+pub(crate) fn build_with(
+    settings: &CoordinationSettings,
+    catalog: &[Descriptor],
+    transport: Transport,
+) -> Result<ExecutionPlan, Vec<Issue>> {
     let requested: Vec<StrategyRequest> = requested_in_order(&settings.strategies);
     let requested_ids: Vec<StrategyId> = requested.iter().map(|r| r.id()).collect();
 
@@ -395,6 +435,7 @@ mod tests {
     ) -> CoordinationSettings {
         CoordinationSettings {
             enabled_transports: Vec::new(),
+            preferred: None,
             strategies,
             policy,
         }
@@ -490,17 +531,81 @@ mod tests {
     }
 
     #[test]
-    fn a_transport_is_always_refused_under_either_policy() {
+    fn an_unimplemented_transport_is_refused_under_either_policy() {
         for policy in [UnsupportedPolicy::Reject, UnsupportedPolicy::Degrade] {
             let mut s = settings(vec![seg()], policy);
-            s.enabled_transports = vec!["transports.webtunnel"];
+            s.enabled_transports = vec!["transports.snowflake"];
             let issues = ExecutionPlan::build(&s).unwrap_err();
             assert_eq!(issues.len(), 1);
             assert_eq!(
                 issues[0].subject,
-                Subject::Transport("transports.webtunnel")
+                Subject::Transport("transports.snowflake")
             );
+            assert_eq!(issues[0].kind, IssueKind::Unsupported);
         }
+    }
+
+    #[test]
+    fn an_enabled_transport_that_is_not_selected_refuses_the_plan() {
+        // WebTunnel exists in this build; enabling it without selecting it
+        // must refuse the plan under either policy, never fall back to TCP.
+        for policy in [UnsupportedPolicy::Reject, UnsupportedPolicy::Degrade] {
+            let mut s = settings(vec![seg()], policy);
+            s.enabled_transports = vec![WEBTUNNEL_PATH];
+            let issues = ExecutionPlan::build(&s).unwrap_err();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].subject, Subject::Transport(WEBTUNNEL_PATH));
+            assert_eq!(issues[0].kind, IssueKind::InvalidParameters);
+            assert_eq!(issues[0].reason, TRANSPORT_NOT_SELECTED);
+        }
+    }
+
+    #[test]
+    fn an_enabled_transport_that_is_not_selected_never_becomes_direct() {
+        // A preferred endpoint id with webtunnel enabled is refused, not
+        // silently downgraded to direct TCP.
+        let mut s = settings(vec![seg()], UnsupportedPolicy::Reject);
+        s.enabled_transports = vec![WEBTUNNEL_PATH];
+        s.preferred = Some("endpoint-a".to_string());
+        assert!(ExecutionPlan::build(&s).is_err());
+    }
+
+    #[test]
+    fn webtunnel_is_selected_only_when_preferred_names_it() {
+        let mut s = settings(vec![seg()], UnsupportedPolicy::Reject);
+        s.enabled_transports = vec![WEBTUNNEL_PATH];
+        s.preferred = Some(WEBTUNNEL_PREFERRED.to_string());
+        let plan = ExecutionPlan::build(&s).unwrap();
+        assert_eq!(plan.transport(), Transport::WebTunnel);
+        assert_eq!(plan.connection_plan().transport, Transport::WebTunnel);
+        assert_eq!(plan.fallback(), Fallback::NoAlternative);
+        // Selection does not change strategy behaviour.
+        assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
+    }
+
+    #[test]
+    fn an_unimplemented_transport_is_refused_even_when_webtunnel_is_selected() {
+        let mut s = settings(vec![], UnsupportedPolicy::Reject);
+        s.enabled_transports = vec![WEBTUNNEL_PATH, "transports.snowflake"];
+        s.preferred = Some(WEBTUNNEL_PREFERRED.to_string());
+        let issues = ExecutionPlan::build(&s).unwrap_err();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            issues[0].subject,
+            Subject::Transport("transports.snowflake")
+        );
+    }
+
+    #[test]
+    fn no_enabled_transport_still_plans_direct_tcp() {
+        let plan = ExecutionPlan::build(&settings(vec![], UnsupportedPolicy::Reject)).unwrap();
+        assert_eq!(plan.transport(), Transport::Direct);
+        // preferred alone (endpoint id, transport disabled) is refused by
+        // config validation before planning; here it selects nothing.
+        let mut s = settings(vec![], UnsupportedPolicy::Reject);
+        s.preferred = Some(WEBTUNNEL_PREFERRED.to_string());
+        let plan = ExecutionPlan::build(&s).unwrap();
+        assert_eq!(plan.transport(), Transport::Direct);
     }
 
     #[test]

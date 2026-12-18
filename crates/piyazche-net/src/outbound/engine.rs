@@ -1,7 +1,9 @@
 //! Connection establishment with explicit timeouts and typed failures.
 //!
 //! The engine asks the coordinator for a plan, then carries the connection
-//! that the plan describes. Phase 3 has one transport, direct TCP.
+//! that the plan describes. Direct TCP dials the destination; webtunnel dials
+//! the configured `wss://` endpoint and hands the unchanged relay a local
+//! stream bridged into the tunnel. The connect deadline bounds both.
 
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -10,6 +12,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::webtunnel::{self, WebTunnelSettings};
 use super::{Destination, Host};
 use crate::coordination::{
     ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Transport,
@@ -110,11 +113,15 @@ pub struct OutboundEngine {
     coordination: Arc<dyn Coordination>,
     connect_timeout: Duration,
     resolver: Arc<ResolverGate>,
+    /// Present whenever the configuration built it; required only when the
+    /// coordinator selects `Transport::WebTunnel`.
+    webtunnel: Option<WebTunnelSettings>,
 }
 
 impl OutboundEngine {
     /// Creates an engine. `connect_timeout` bounds name resolution and the
-    /// connection attempts together for one destination.
+    /// connection attempts together for one destination, including the TLS
+    /// handshake and WebSocket upgrade of a webtunnel connection.
     pub fn new(coordination: Arc<dyn Coordination>, connect_timeout: Duration) -> Self {
         Self {
             coordination,
@@ -123,6 +130,7 @@ impl OutboundEngine {
                 limit: DEFAULT_RESOLVER_LIMIT,
                 in_flight: AtomicUsize::new(0),
             }),
+            webtunnel: None,
         }
     }
 
@@ -132,6 +140,13 @@ impl OutboundEngine {
             limit: limit.max(1),
             in_flight: AtomicUsize::new(0),
         });
+        self
+    }
+
+    /// Supplies the webtunnel endpoint and trust material. Without it a plan
+    /// that selects webtunnel fails explicitly instead of falling back.
+    pub fn with_webtunnel(mut self, settings: WebTunnelSettings) -> Self {
+        self.webtunnel = Some(settings);
         self
     }
 
@@ -150,6 +165,15 @@ impl OutboundEngine {
         let stream = match plan.transport {
             Transport::Direct => {
                 connect_direct(&context.destination, self.connect_timeout, &self.resolver)?
+            }
+            Transport::WebTunnel => {
+                // The whole sequence shares one deadline: resolution, TCP,
+                // TLS, and the WebSocket upgrade.
+                let settings = self.webtunnel.as_ref().ok_or(ConnectFailure::Failed)?;
+                let deadline = Instant::now() + self.connect_timeout;
+                let sock =
+                    connect_direct(settings.endpoint(), self.connect_timeout, &self.resolver)?;
+                webtunnel::open(settings, sock, &context.destination, deadline)?
             }
         };
         Ok(Connected { stream, plan })

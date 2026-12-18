@@ -1,6 +1,8 @@
 # ADR 0004: Tor transport integration options
 
-- **Status:** Proposed. Not decided. Research not yet performed.
+- **Status:** Accepted in part, 2026-12-17: WebTunnel is implemented as an
+  in-process adapter (decision below). Snowflake remains proposed; options 1
+  and 2 (external binary / linked library) are deferred for both.
 - **Date:** 2026-12-17
 
 ## Context
@@ -16,7 +18,39 @@ and an optional `executable` path, both validated and reported as
 
 ## Decision
 
-None yet.
+**WebTunnel (Phase 8):** implement the transport in process rather than
+running an external client binary.
+
+- The bridge dials the configured `wss://` endpoint directly: TCP → TLS
+  (rustls, ring provider; system trust store plus optional `ca_file`; no
+  plaintext and no skip-verification path) → an RFC 6455 opening handshake →
+  binary frames translated to and from the unchanged SOCKS5 relay.
+- Target signalling is the Upgrade request's `Host: host:port` header, the
+  SOCKS destination — the same convention wstunnel clients use. This
+  adapter therefore claims **no wire compatibility with the Tor WebTunnel
+  pluggable transport**, whose client dials a fixed bridge endpoint from a
+  `Bridge webtunnel <addr> url=...` line and does not exchange targets in
+  the tunnel. GOALS' instruction not to invent a private protocol that
+  *claims* to be WebTunnel-compatible is honoured: nothing here claims that.
+- Configuration is `enabled` + `wss_url` (+ optional `ca_file`); there is no
+  `executable`. The coordinator selects the transport only when
+  `selection.preferred = "webtunnel"`; enabling it without selecting it is
+  an explicit configuration refusal, never a silent fallback to direct TCP.
+- Rationale: no maintained WebTunnel client exists as a linkable library,
+  an external binary would add Termux distribution, supervision, and
+  licence questions the project has not resolved (options 1 and 2), and TLS
+  is available through rustls without changing the dependency policy beyond
+  the crates recorded in the Phase 8 report.
+
+**Snowflake:** no decision; still proposed (options 1–3 remain open).
+
+### Rejected for this phase
+
+- Running an upstream external WebTunnel binary as a child process
+  (option 1): deferred, not adopted. The ROADMAP's
+  `piyazche-transport-webtunnel` adapter with executable validation remains
+  future work if wire-compatible PT behaviour is ever required.
+- Any claim of Tor WebTunnel PT compatibility: rejected explicitly.
 
 ## Options to evaluate
 

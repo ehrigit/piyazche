@@ -67,9 +67,14 @@ unsupported_combination = "reject"
 # Transports are independent and disabled by default. Enabling one is
 # validated, but no transport is implemented in this build, so it is refused
 # and never started.
+# WebTunnel: an in-process WebSocket-over-TLS bridge (no external executable).
+# The coordinator selects it only with selection.preferred = "webtunnel";
+# enabling it without selecting it is refused, never silently replaced by
+# direct TCP. See docs/adr/0004 and docs/reports/phase-8-webtunnel-transport.md.
 [transports.webtunnel]
 enabled = false
-# executable = "/absolute/path/to/transport/executable"   # required when enabled = true
+# wss_url = "wss://tunnel.example.com/secret-path"   # required when enabled; wss:// only
+# ca_file = "/absolute/path/to/extra-ca.pem"         # optional extra CA; absolute path
 
 [transports.snowflake]
 enabled = false

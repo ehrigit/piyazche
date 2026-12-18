@@ -331,11 +331,13 @@ fn endpoint_tls_defaults_to_true_and_can_be_disabled() {
 }
 
 #[test]
-fn enabled_transport_requires_an_absolute_executable() {
+fn enabled_transports_require_their_required_fields() {
+    // WebTunnel is dialled in process: it needs a wss_url, never an
+    // executable (an `executable` key here is unknown, tested below).
     assert_error(
         &with_version("[transports.webtunnel]\nenabled = true\n"),
         ConfigErrorKind::MissingField,
-        "transports.webtunnel.executable",
+        "transports.webtunnel.wss_url",
     );
     assert_error(
         &with_version(
@@ -354,14 +356,77 @@ fn enabled_transport_requires_an_absolute_executable() {
 #[test]
 fn valid_enabled_transport_validates_but_is_not_started_by_parsing() {
     let config = Config::parse_str(&with_version(
-        "[transports.webtunnel]\nenabled = true\nexecutable = \"/opt/webtunnel/client\"\n",
+        "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/secret\"\n",
     ))
-    .expect("an enabled transport with an executable is a valid configuration");
+    .expect("an enabled transport with a wss_url is a valid configuration");
     assert!(config.transports.webtunnel.enabled);
     assert_eq!(
-        config.transports.webtunnel.executable.as_deref(),
-        Some("/opt/webtunnel/client")
+        config.transports.webtunnel.wss_url.as_deref(),
+        Some("wss://tunnel.example.com/secret")
     );
+    assert!(config.transports.webtunnel.ca_file.is_none());
+}
+
+#[test]
+fn webtunnel_rejects_an_executable_key() {
+    // The in-process transport has no executable; silently accepting the
+    // old key would pretend an external adapter still exists.
+    assert_error(
+        &with_version(
+            "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://a.example/\"\nexecutable = \"/opt/w\"\n",
+        ),
+        ConfigErrorKind::UnknownField,
+        "transports.webtunnel.executable",
+    );
+}
+
+#[test]
+fn wss_urls_are_validated_even_while_disabled() {
+    for bad in [
+        "ws://tunnel.example.com/",
+        "http://tunnel.example.com/",
+        "wss://",
+        "wss://user@tunnel.example.com/",
+        "wss://tunnel.example.com/#frag",
+        "wss://tunnel.example.com:0/",
+        "wss://tunnel.example.com:port/",
+        "wss://host with space/",
+    ] {
+        assert_error(
+            &with_version(&format!("[transports.webtunnel]\nwss_url = \"{bad}\"\n")),
+            ConfigErrorKind::InvalidValue,
+            "transports.webtunnel.wss_url",
+        );
+    }
+}
+
+#[test]
+fn wss_urls_accept_the_documented_forms() {
+    for good in [
+        "wss://tunnel.example.com/secret",
+        "wss://tunnel.example.com:8443/path?x=1",
+        "wss://192.0.2.1/",
+        "wss://[2001:db8::1]:9443/x",
+        "wss://tunnel.example.com",
+    ] {
+        Config::parse_str(&with_version(&format!(
+            "[transports.webtunnel]\nenabled = true\nwss_url = \"{good}\"\n"
+        )))
+        .unwrap_or_else(|error| panic!("{good} must be valid: {error}"));
+    }
+}
+
+#[test]
+fn ca_file_must_be_an_absolute_path() {
+    assert_error(
+        &with_version("[transports.webtunnel]\nca_file = \"relative.pem\"\n"),
+        ConfigErrorKind::InvalidValue,
+        "transports.webtunnel.ca_file",
+    );
+    Config::parse_str(&with_version(
+        "[transports.webtunnel]\nca_file = \"/etc/ssl/extra.pem\"\n",
+    ))
+    .expect("an absolute ca_file is valid");
 }
 
 #[test]
@@ -415,7 +480,7 @@ fn selection_references_and_modes_are_checked() {
 #[test]
 fn preferred_transport_must_be_enabled() {
     let ok = Config::parse_str(&with_version(
-        "[transports.webtunnel]\nenabled = true\nexecutable = \"/opt/w\"\n[selection]\nmode = \"prefer\"\npreferred = \"webtunnel\"\n",
+        "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/\"\n[selection]\nmode = \"prefer\"\npreferred = \"webtunnel\"\n",
     ));
     assert!(ok.is_ok(), "{ok:?}");
 }
@@ -476,7 +541,7 @@ fn error_messages_do_not_echo_setting_values() {
         format!("config_version = 1\n[logging]\nlevel = \"{secret}\"\n"),
         format!("config_version = 1\n[[endpoints]]\nid = \"a\"\nhost = \"{secret} x\"\n"),
         format!("config_version = 1\n[health]\nconnect_timeout_ms = \"{secret}\"\n"),
-        format!("config_version = 1\n[transports.webtunnel]\nexecutable = \"{secret}\"\n"),
+        format!("config_version = 1\n[transports.webtunnel]\nwss_url = \"http://{secret}\"\n"),
         format!("config_version = 1\n[logging]\nformat = \"{secret}\"\n"),
     ];
     for text in texts {

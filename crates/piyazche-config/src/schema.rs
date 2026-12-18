@@ -12,7 +12,8 @@ use crate::error::{ConfigError, ConfigErrorKind};
 use crate::model::{
     Config, Diagnostics, Endpoint, Health, Inbound, Logging, Outbound, PaddingConfig, Paths,
     SegmentationConfig, Selection, SelectionMode, Socks5, Strategies, ToggleConfig,
-    TransportConfig, Transports, UnsupportedCombination, UploadPolicy, CONFIG_VERSION,
+    TransportConfig, Transports, UnsupportedCombination, UploadPolicy, WebTunnelConfig,
+    CONFIG_VERSION,
 };
 use crate::section::Section;
 use crate::toml_subset::{Item, Table, Value};
@@ -266,12 +267,29 @@ fn transports(root: &mut Section) -> Result<Transports, ConfigError> {
     let mut s = root
         .section("transports")?
         .unwrap_or_else(|| Section::empty("transports"));
-    let webtunnel = transport(&mut s, "webtunnel")?;
+    let webtunnel = webtunnel(&mut s)?;
     let snowflake = transport(&mut s, "snowflake")?;
     s.finish()?;
     Ok(Transports {
         webtunnel,
         snowflake,
+    })
+}
+
+/// `[transports.webtunnel]`: the in-process bridge. No `executable` key
+/// exists here; an unknown key is rejected by [`Section::finish`].
+fn webtunnel(parent: &mut Section) -> Result<WebTunnelConfig, ConfigError> {
+    let mut s = parent
+        .section("webtunnel")?
+        .unwrap_or_else(|| Section::empty("transports.webtunnel"));
+    let enabled = s.flag("enabled")?.unwrap_or(false);
+    let wss_url = s.text("wss_url")?;
+    let ca_file = s.text("ca_file")?;
+    s.finish()?;
+    Ok(WebTunnelConfig {
+        enabled,
+        wss_url,
+        ca_file,
     })
 }
 

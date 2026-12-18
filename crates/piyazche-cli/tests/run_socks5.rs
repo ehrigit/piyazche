@@ -310,7 +310,7 @@ fn enabled_transport_blocks_run_and_no_listener_is_opened() {
         "blocked.toml",
         &socks_config(
             port,
-            "[transports.webtunnel]\nenabled = true\nexecutable = \"/bin/true\"\n",
+            "[transports.snowflake]\nenabled = true\nexecutable = \"/bin/true\"\n",
         ),
     );
     let output = piyazche(&["run", "--config", path_str(&config)]);
