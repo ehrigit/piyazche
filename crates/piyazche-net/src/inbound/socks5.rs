@@ -308,7 +308,7 @@ mod tests {
         // Bind the truncated slice with a concrete type: in feature builds
         // whose dependency graph contains bstr/winnow, `[u8]::as_ref` alone
         // is ambiguous (multiple AsRef impls for [u8]).
-        let truncated: &[u8] = &bytes[..bytes.len() - 1];
+        let mut truncated: &[u8] = &bytes[..bytes.len() - 1];
         match read_request(&mut truncated) {
             Err(ProtocolError::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof),
             other => panic!("expected truncation, got {other:?}"),

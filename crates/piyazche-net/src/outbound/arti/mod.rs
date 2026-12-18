@@ -35,7 +35,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use arti_client::config::TorClientConfigBuilder;
 use arti_client::{BootstrapBehavior, ErrorKind, HasKind, TorClient, TorClientConfig};
@@ -377,7 +377,8 @@ pub(crate) fn open(
     destination: &Destination,
     deadline: Instant,
 ) -> Result<TcpStream, ConnectFailure> {
-    let remaining = deadline
+    // Fail fast on an already-expired deadline, before any client work.
+    deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or(ConnectFailure::Timeout)?;
@@ -489,7 +490,7 @@ where
     thread::Builder::new()
         .name("piyazche-arti-bridge".into())
         .spawn(move || {
-            let _ = runtime.block_on(async move {
+            runtime.block_on(async move {
                 let _ = tokio::io::copy_bidirectional(&mut stream, &mut local).await;
             });
         })
@@ -507,6 +508,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    use std::time::Duration;
 
     #[test]
     fn error_kinds_map_to_the_documented_failures() {
