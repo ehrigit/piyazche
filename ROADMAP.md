@@ -26,11 +26,13 @@ Items that are still open in this roadmap:
 - **Roadmap Phase 3 is partly delivered.** WebTunnel shipped in delivered
   Phase 8 as an in-process transport (`docs/reports/phase-8-webtunnel-transport.md`)
   and joined the selection pool in delivered Phase 9. Delivered Phase 10 adds
-  real Tor via the optional Arti backend (`docs/adr/0008`); its bridges are not
-  supplied by the in-process webtunnel (ADR 0004), and no pluggable-transport
-  executables are spawned. Snowflake remains unsupported: enabling it is always
-  refused, even under `degrade`. The external transport executable adapters are
-  not implemented.
+  real Tor via the optional Arti backend (`docs/adr/0008`), including Arti
+  bridges/pluggable transports through Arti's own boundary (user-provided PT
+  binaries or loopback listeners; none bundled). The in-process webtunnel is
+  not a Tor PT and is not supplied to Arti (ADR 0004, ADR 0008 §6); Snowflake
+  bridge setups are unverified. The `[transports.snowflake]` executable
+  adapter remains unimplemented: enabling it is always refused, even under
+  `degrade`.
 - **The Phase 0 review gate is unresolved.** Its exit checklist is not complete, so
   the "do not start broad implementation" gate is open. Work has proceeded under the
   scope in `GOALS.md`; this gate has not been formally closed.

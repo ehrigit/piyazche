@@ -2,6 +2,10 @@
 
 - **Status:** Accepted.
 - **Date:** 2026-12-18
+- **Amended:** 2026-12-18 — bridges and pluggable transports are now
+  configurable through Arti's supported boundary (§1, §2, §6). The core
+  finding stands: piyazche's in-process WebTunnel is not a Tor pluggable
+  transport and is never supplied to Arti.
 - **Supersedes:** nothing. Extends ADR 0004 (Tor transport options) and ADR 0007
   (path registry, health, selection) with a real Tor client implementation.
   ADR 0004's finding that piyazche's in-process WebTunnel is not a Tor
@@ -43,10 +47,14 @@ Constraints carried in from the existing architecture:
   `--features arti-transport` builds must be compiled with Rust ≥ 1.92.
 - Only the genuinely required surface is requested:
   `default-features = false` with features **`tokio`, `native-tls`,
-  `compression`, `static-sqlite`**, plus direct optional dependencies
-  `tokio = "1"` (rt-multi-thread, net, io-util, time, sync) and
-  `tor-rtcompat = "0.49"` (tokio, native-tls). Everything else Arti needs
-  arrives transitively through those features.
+  `compression`, `static-sqlite`, `pt-client`**, plus direct optional
+  dependencies `tokio = "1"` (rt-multi-thread, net, io-util, time, sync)
+  and `tor-rtcompat = "0.49"` (tokio, native-tls). Everything else Arti
+  needs arrives transitively through those features. `pt-client` pulls in
+  Arti's `tor-ptmgr` (the PT manager) and, as an upstream consequence of
+  how Arti wires that feature, its `bridge-client` support in
+  `tor-dirmgr`/`tor-guardmgr`; bridge *distribution* (Moat) is not
+  configured — bridges come from explicit configuration lines only (§6).
 - Why `native-tls` rather than the `rustls` backend: tor-rtcompat's rustls
   backend wires `futures-rustls` in without any crypto-provider feature, so
   the embedding application must install a `CryptoProvider` itself (and the
@@ -59,9 +67,10 @@ Constraints carried in from the existing architecture:
   (`openssl`, `xz` packages); Termux *runtime* verification is still
   outstanding (see §7) — a Linux build success is not claimed as Termux
   support.
-- Ideas deliberately **not** enabled: `pt-client`/`bridge-client` (no
-  pluggable transports, no bridges — see §6), onion-service client features
-  (no `.onion` destinations), `mmap` directory storage, and experimental
+- Bridge *distribution* (Moat/`bridge-client` fetching) is **not**
+  configured: bridges are explicit configuration lines only (§6). Also
+  deliberately **not** enabled: onion-service client features (no
+  `.onion` destinations), `mmap` directory storage, and experimental
   Arti features. Fewer features means fewer C dependencies and a smaller
   audit surface.
 - The feature is named **`arti-transport`** and exists on `piyazche-net`
@@ -82,9 +91,22 @@ unknown keys are rejected by the schema parser like everywhere else:
 | `enabled` | `false` | Nothing is ever enabled implicitly. |
 | `state_dir` | unset (Arti's OS-conventional locations) | Absolute path when set. Arti's cache lives in `<state_dir>/cache`. The path is validated but **never echoed** in errors, logs, status, or diagnostics. |
 | `worker_threads` | `2` | 1..=16. Sizes the backend's Tokio runtime. |
+| `bridges` | *(empty)* | Array of torrc-style Arti bridge lines. **Secrets:** shape-checked here, parsed by Arti at backend construction, never echoed in errors, logs, status, or diagnostics. When non-empty, Arti is told to **insist** on them: bootstrap that cannot use them fails rather than falling back to public relays. |
+| `pt_transports` | *(empty)* | `[[transports.arti.pt_transports]]` tables (below). Requires at least one bridge line. |
 
 `arti` is a reserved endpoint id (like `webtunnel` and `snowflake`) and a
 valid `selection.preferred` value only while the transport is enabled.
+
+Each `[[transports.arti.pt_transports]]` entry mirrors one Arti
+`TransportConfig` and sets **exactly one** contact method:
+
+| Key | Default | Rule |
+|---|---|---|
+| `protocols` | *(required)* | Non-empty; letters/digits/`-`/`_`. A name may be claimed by only one entry (Arti would otherwise silently let the last win). |
+| `path` | unset | Managed form: absolute path to the PT binary Arti spawns and monitors. |
+| `proxy_addr` | unset | Unmanaged form: loopback IP:port of a PT listener the user runs. Non-loopback is refused (Arti itself only warns). |
+| `arguments` | *(empty)* | Managed form only. |
+| `run_on_startup` | `false` | Managed form only. |
 
 ### 3. Backend lifecycle (`piyazche_net::outbound::arti::ArtiBackend`)
 
@@ -171,19 +193,50 @@ evidence. Until real connections happen, Arti health is honestly `unknown`.
 Fallback remains bounded, classified, and strictly pre-relay; there is no
 mid-stream migration and no payload replay.
 
-### 6. WebTunnel bridges are **not** supplied to Arti
+### 6. Bridges and pluggable transports: Arti's boundary, not our WebTunnel
 
-Explicit answer: **no**. Two independent reasons:
+The question was whether WebTunnel bridges can be routed through Arti.
+After auditing arti-client 0.49's actual APIs (`BridgesConfig`,
+`config::pt::TransportConfig`, and the `tor-ptmgr` crate behind the
+`pt-client` feature) the answer is **yes — but only through Arti's own
+pluggable-transport boundary, never through piyazche's in-process
+WebTunnel**:
 
-1. Arti's bridge support requires its `bridge-client`/`pt-client` features
-   and external pluggable-transport *binaries* speaking the PT protocol;
-   neither is enabled here (§1), and spawning PT executables is out of scope.
-2. piyazche's WebTunnel (ADR 0004) is an in-process WebSocket-over-TLS bridge
-   whose destination travels in the Upgrade Host header. It is not a Tor
-   pluggable transport, is not wire-compatible with Tor's WebTunnel PT, and
-   cannot be registered with Arti as a "bridge". Supplying it would be a
-   category error. Arti-built Tor traffic and the in-process webtunnel path
-   remain separate, individually selectable paths.
+1. **Arti has no in-process transport injection.** `tor-ptmgr` resolves
+   every configured transport to a SOCKS endpoint (`PtClientMethod`:
+   endpoint address + SOCKS version) for its channel factory. A
+   `TransportConfig` is either *managed* (`path`: Arti spawns that
+   external binary, speaks the PT protocol to it, and monitors it) or
+   *unmanaged* (`proxy_addr`: Arti connects to a listener someone else
+   runs). There is no API to register a Rust dialer as a transport.
+2. **Piyazche's WebTunnel is not the Tor WebTunnel PT.** It is an
+   in-process WebSocket-over-TLS bridge whose destination travels in the
+   Upgrade `Host` header; it is not wire-compatible with Tor's WebTunnel
+   pluggable transport (ADR 0004) and does not terminate a Tor OR
+   connection to a bridge guard. Supporting it inside Arti would require
+   implementing a standards-compliant WebTunnel PT client (bridge-line
+   parameter handling, TLS policy for bridge certificates) behind a
+   loopback PT listener — a new component with its own security surface,
+   explicitly out of scope here.
+3. What *is* implemented is the officially supported boundary, exactly
+   as Arti documents it: the `pt-client` feature is enabled under
+   `arti-transport`; `bridges` lines are parsed with Arti's own
+   bridge-line grammar and handed to `BridgesConfig` with
+   `BoolOrAuto::Explicit(true)` ("insist"), so a bootstrap that cannot
+   use the configured bridges fails instead of silently using public
+   relays; `[[transports.arti.pt_transports]]` entries become Arti
+   `TransportConfig`s (managed binary `path` **xor** loopback
+   `proxy_addr`). No PT binary is bundled or downloaded: a managed
+   WebTunnel bridge therefore needs a WebTunnel-capable PT client binary
+   the user provides (and trusts), and an unmanaged one needs a listener
+   the user runs. Bridge *distribution* (Moat) is not configured.
+
+Invariants kept intact: direct TCP and the standalone in-process
+WebTunnel are unchanged and individually selectable; selection remains
+deterministic (manual/prefer/auto) at the engine level; fallback remains
+bounded and strictly pre-relay, with no mid-stream migration; bridge
+lines are secrets (shape-checked, Arti-parsed, never echoed; `Debug`
+shows counts only); the Arti path is still never probed.
 
 ### 7. Platforms, verification, and deferred work
 
@@ -196,30 +249,39 @@ Explicit answer: **no**. Two independent reasons:
 - **Testing** (see `docs/testing.md`): offline unit tests pin the error-kind
   mapping, settings clamping/redaction, init idempotence and failure
   classification (a regular file where a directory is required — deterministic
-  and offline), bridge byte plumbing over a Tokio duplex stand-in, and
-  deadline-before-any-work behaviour. Plan/selection/health integration tests
+  and offline), bridge byte plumbing over a Tokio duplex stand-in,
+  deadline-before-any-work behaviour, and bridge/PT configuration
+  building (managed and unmanaged forms build offline; unparseable lines
+  and transports-without-bridges are rejected before any network traffic,
+  with planted secrets absent from errors). Plan/selection/health integration tests
   run in both feature configurations. CLI tests pin status honesty
   (`enabled-not-implemented` without the feature, never a Tor outbound claim)
-  and state-path redaction. Exactly one test touches the real Tor network —
-  `live_stream_reaches_a_real_destination` — and it is `#[ignore]`d: it is
-  the only test whose success proves Tor connectivity, and CI never requires
-  it. Everything else proves plumbing and classification only, and is labelled
+  and state-path redaction. Exactly two tests touch the real Tor network and both are `#[ignore]`d
+  and manual-only: `live_stream_reaches_a_real_destination` (direct Arti)
+  and `live_stream_over_a_bridge_reaches_a_real_destination` (Arti over
+  an operator-provided bridge line and PT binary, via environment). They
+  are the only tests whose success proves Tor or bridge connectivity,
+  and CI never requires them. Everything else proves plumbing and classification only, and is labelled
   as such.
-- **Deferred, deliberately**: bridges and pluggable transports (including
-  Snowflake), onion services, a rustls-backend build variant, per-stream
+- **Deferred, deliberately**: Snowflake bridge setups (configurable
+  through the same PT boundary, but no Snowflake PT binary is bundled or
+  tested), onion services, a rustls-backend build variant, per-stream
   preferences, Arti metrics/exposition, aarch64 and Termux CI/runtime
-  verification, and the ignored live test's promotion to any scheduled job.
-- **Cargo.lock note**: Arti's dependency subtree is large. The lockfile gains
-  those entries the first time the feature is resolved on a machine with
-  crates.io access (`cargo build -p piyazche-cli --features arti-transport`);
-  default-feature builds are unaffected either way because the dependencies
-  are optional.
+  verification, an in-process WebTunnel PT client (§6), and the ignored
+  live tests' promotion to any scheduled job.
+- **Cargo.lock note**: Arti's dependency subtree is large and is locked
+  in `Cargo.lock` (including `tor-ptmgr` for the `pt-client` feature);
+  `.github/workflows/update-lockfile.yml` refreshes it on demand.
+  Default-feature builds are unaffected because the dependencies are
+  optional.
 
 ## Consequences
 
 - Tor becomes a first-class, selectable path under the existing selection and
   health machinery — manual pin, prefer, or auto pool member — with the same
   no-silent-substitution guarantees as every other path.
+- Arti bridges/PTs work only with user-provided PT binaries or listeners,
+  insist-fail-closed, and never involve the in-process WebTunnel (§6).
 - The price of admission for Arti builds is system OpenSSL + liblzma + a C
   compiler and a large dependency subtree; default builds pay none of it.
 - Backend failures are fast (pre-bind init), classified, and sanitized;

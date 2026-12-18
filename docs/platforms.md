@@ -99,6 +99,12 @@ Expected limits, even if the build succeeds:
   Only applications that are configured to use the SOCKS5 address are affected.
 - Signal handling is not implemented. Stop `run` by closing standard input.
 
+The optional Arti build (`--features arti-transport`) has **not** been
+built or run on Termux; it is CI-verified only on Linux x86_64. See
+`docs/termux.md` for the native-dependency audit and the non-blocking
+checklist to verify it (bridges additionally need a user-provided ARM PT
+binary or a self-run loopback listener).
+
 Before Termux is listed as supported, the three failing tests must pass on the device,
 the full suite must pass there, and the SOCKS5 listener must be checked from another
 local client. Until then the status is not "supported".
@@ -111,6 +117,7 @@ local client. Until then the status is not "supported".
 | Release, `x86_64-unknown-linux-gnu` | Not separately tested |
 | Debug, `aarch64-unknown-linux-gnu` (type-check) | Checked |
 | Android (Termux), debug build | Built and CLI-run (owner report); full test suite FAIL (3 tests) |
+| Android (Termux), `--features arti-transport` build | NOT VERIFIED (see `docs/termux.md`) |
 | Any other Android target | NOT VERIFIED |
 
 ## Limits

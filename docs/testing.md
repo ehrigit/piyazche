@@ -23,6 +23,45 @@ cargo build -p piyazche-cli --features arti-transport
 cargo test -p piyazche-net --features arti-transport live_stream -- --ignored   # live Tor network; manual only
 ```
 
+### Live Tor smoke tests (manual only, never required by CI)
+
+Two `#[ignore]`d tests in `crates/piyazche-net/src/outbound/arti/mod.rs`
+touch the real Tor network. They are the **only** tests that prove Tor
+connectivity; everything else proves plumbing and classification offline.
+
+Direct Arti (no bridges):
+
+```sh
+cargo test -p piyazche-net --features arti-transport live_stream_reaches_a_real_destination -- --ignored --nocapture
+```
+
+The same test is available as a manual GitHub Actions run
+(`.github/workflows/live-tor.yml`: *Actions → Live Tor smoke test → Run
+workflow*). It is dispatch-only, runs on a Linux x86_64 runner, and never
+gates a pull request. It needs Arti's system prerequisites installed
+(`libssl-dev liblzma-dev pkg-config` on Debian/Ubuntu).
+
+Arti over a bridge (for example a WebTunnel bridge): the bridge line is a
+secret and the PT binary is operator-provided — for WebTunnel, a
+WebTunnel-capable PT client binary. Neither is bundled, downloaded, or
+stored in this repository or CI, so this path is local-manual only:
+
+```sh
+PIYAZCHE_LIVE_ARTI_BRIDGE_LINE='Bridge webtunnel <addr> <fingerprint> url=<bridge-url> ver=1.0.0' \
+PIYAZCHE_LIVE_ARTI_PT_PATH=/absolute/path/to/pt-binary \
+cargo test -p piyazche-net --features arti-transport live_stream_over_a_bridge -- --ignored --nocapture
+```
+
+`PIYAZCHE_LIVE_ARTI_PT_PROTOCOL` overrides the protocol name (default
+`webtunnel`). The equivalent `run` configuration is `[transports.arti]`
+with `bridges` + `[[transports.arti.pt_transports]]` (see
+`docs/configuration.md` and ADR 0008 §6). Note the boundary honestly:
+piyazche's in-process webtunnel transport is *not* the Tor WebTunnel PT
+and cannot serve as the PT binary above.
+
+Termux (Android) has a separate, non-blocking checklist in
+`docs/termux.md`. It is unverified and is never part of CI.
+
 The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` and
 `clippy`). `rustfmt.toml` holds the formatter settings.
 
@@ -57,11 +96,13 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | CLI selection flows: direct `run` with `path.selected` diagnostics, a cooling pinned path fails the connection instead of switching to the configured tunnel, planted `wss_url` secret absent from selection diagnostics, `status --format json` carries a dry-run `decision` | `piyazche-cli/tests/path_selection.rs` | end-to-end |
 | `[selection]` Phase 9 keys: ranges, defaults, `direct` as a preferred value, existing conflicts unchanged | `piyazche-config/tests/schema.rs` | integration |
 | Privacy of strategy events: a planted SNI and payload, and destination addresses, absent from every event's debug output | `piyazche-net/tests/privacy.rs` | integration |
-| Arti error mapping (public error kinds -> transport vs endpoint failures), settings clamp and state-path redaction, backend init idempotence/failure classification (regular file as state dir), bridge byte plumbing over a duplex stand-in, expired-deadline-before-any-work | `piyazche-net/src/outbound/arti/mod.rs` | unit (offline; `arti-transport` builds only) |
+| Arti error mapping (public error kinds -> transport vs endpoint failures), settings clamp and state-path redaction, bridge/PT configuration building
+and secret redaction, backend init idempotence/failure classification (regular file as state dir), bridge byte plumbing over a duplex stand-in, expired-deadline-before-any-work | `piyazche-net/src/outbound/arti/mod.rs` | unit (offline; `arti-transport` builds only) |
 | Arti plan/selection/health: manual pin and auto pool only when compiled in, a failed Arti connection never poisons direct health, `Transport::Arti`/`PathId::Arti` identity | `piyazche-net/src/coordination/plan.rs`, `piyazche-net/src/selection/mod.rs`, `piyazche-net/src/paths/mod.rs` | unit |
 | Arti config: defaults (disabled, Arti-owned locations, 2 worker threads), unknown keys rejected, absolute `state_dir` never echoed, worker-thread bounds, reserved endpoint id, preferred-requires-enabled | `piyazche-config/tests/schema.rs` | integration |
 | Arti status honesty and redaction: `enabled-not-implemented` and no Tor outbound claim without the feature, planted state path absent from text and JSON status | `piyazche-cli/tests/cli.rs` | end-to-end |
 | Arti live smoke: real Tor stream to a real destination with bytes exchanged | `piyazche-net/src/outbound/arti/mod.rs` (`live_stream_reaches_a_real_destination`) | ignored live-network test (manual only; the only test proving Tor connectivity) |
+| Arti live bridge smoke: real Tor stream over an operator-provided bridge line and PT binary (both via environment) | `piyazche-net/src/outbound/arti/mod.rs` (`live_stream_over_a_bridge_reaches_a_real_destination`) | ignored live-network test (manual only) |
 `check`, `status`, and `run` plan output: applied and dropped states, degrade behaviour, transport refusal, refusal before bind, JSON coordination block | `piyazche-cli/tests/strategy_plan.rs` | end-to-end |
 | Running `run` with strategies: SOCKS5 client to echo server with segmentation on (exact bytes, printed and event counters equal the real writes), segmentation off (no strategy events), SNI under degrade and reject, transport refusal before any bind | `piyazche-cli/tests/strategy_run.rs` | end-to-end |
 | Coordinator at the engine: a refused plan opens no socket to the destination; a valid plan does | `piyazche-net/tests/coordination.rs` | integration |

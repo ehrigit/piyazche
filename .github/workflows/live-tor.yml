@@ -1,0 +1,33 @@
+# Manual-only live Tor smoke test.
+#
+# Dispatch this from the Actions tab (requires the workflow to exist on the
+# default branch). It never runs on push or pull_request and never gates
+# anything: it proves only that a real Tor stream can be established from a
+# Linux x86_64 runner (direct Arti, no bridges).
+#
+# The bridge variant is deliberately NOT here: a bridge line is a secret
+# and the PT binary is operator-provided, so that path is local-manual only
+# (see docs/testing.md, "Live Tor smoke tests").
+name: Live Tor smoke test (manual)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-tor:
+    name: Live Tor stream (direct Arti, manual only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arti native prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev liblzma-dev pkg-config
+
+      - name: Run the ignored live Tor test
+        run: cargo test -p piyazche-net --features arti-transport live_stream_reaches_a_real_destination -- --ignored --nocapture

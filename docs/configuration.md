@@ -249,16 +249,42 @@ enabled implicitly.
 | `enabled` | boolean | `false` | |
 | `state_dir` | string | unset | absolute path. Arti keeps persistent state there and its cache in `<state_dir>/cache`. When unset, Arti uses its OS-conventional locations. The path is never printed by status, logs, or diagnostics. |
 | `worker_threads` | integer | `2` | 1 to 16. Tokio worker threads for the Arti backend runtime. |
+| `bridges` | array of strings | *(empty)* | torrc-style Arti bridge lines, for example `"Bridge webtunnel 192.0.2.55:443 <fingerprint> url=https://… ver=1.0.0"`. **Secrets:** keep the file private; lines are never printed by status, logs, or diagnostics. When non-empty, Arti **insists** on them: if a bridge cannot be used, bootstrap fails instead of silently using public relays. |
+| `pt_transports` | array of tables | *(empty)* | `[[transports.arti.pt_transports]]` entries (below). Requires at least one bridge line. |
+
+Each `[[transports.arti.pt_transports]]` entry tells Arti how to reach
+bridges that use a pluggable transport, mirroring Arti's own
+`TransportConfig`. Set **exactly one** of `path` or `proxy_addr`:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `protocols` | array of strings | *(required)* | Non-empty. Protocol names this entry provides; a name may be claimed by only one entry. |
+| `path` | string | unset | **Managed form:** absolute path to the PT binary Arti spawns and monitors. No binary is bundled or downloaded — you provide and trust it (for a WebTunnel bridge, a WebTunnel-capable PT client). |
+| `proxy_addr` | string | unset | **Unmanaged form:** loopback `IP:port` of a PT listener you run yourself. Non-loopback addresses are refused. |
+| `arguments` | array of strings | *(empty)* | Managed form only. |
+| `run_on_startup` | boolean | `false` | Managed form only: launch the binary at startup instead of on demand. |
+
+```toml
+[transports.arti]
+enabled = true
+bridges = ["Bridge webtunnel 192.0.2.55:443 <fingerprint> url=https://… ver=1.0.0"]
+[[transports.arti.pt_transports]]
+protocols = ["webtunnel"]
+path = "/absolute/path/to/webtunnel-pt-binary"   # managed form
+# proxy_addr = "127.0.0.1:11080"                  # unmanaged form instead
+```
 
 When enabled (in an `arti-transport` build) it joins the selection pool:
 `auto` may pick it per connection by measured health, `prefer`/`manual` can
 pin it with `selection.preferred = "arti"`, and `manual` never substitutes
 away from a pinned path. The Arti path is never probed (see `docs/adr/0008`):
 real connection outcomes provide its transport and endpoint evidence, so a
-refused destination over Tor never degrades backend health. No bridges or
-pluggable transports are configured; the in-process webtunnel transport is
-not supplied to Arti (ADR 0004, ADR 0008). `.onion` destinations are not
-supported.
+refused destination over Tor never degrades backend health. Bridges and
+pluggable transports are configured through Arti's own supported boundary
+(table above); the in-process webtunnel transport is a separate,
+individually selectable path and is **not** a Tor pluggable transport —
+it is never supplied to Arti (ADR 0004, ADR 0008 §6). `.onion`
+destinations are not supported.
 
 ### `[transports.snowflake]`
 

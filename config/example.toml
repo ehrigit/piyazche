@@ -94,13 +94,23 @@ enabled = false
 # never silently replaced with direct TCP. It joins the selection pool when
 # enabled: `auto` may pick it per connection, `manual`/`prefer` pin it with
 # selection.preferred = "arti", and failures are classified (endpoint vs
-# transport) and may fall back within the bounded pre-relay rule. No bridges
-# or pluggable transports are configured, and the in-process webtunnel above
-# is not supplied to Arti. See docs/adr/0008.
+# transport) and may fall back within the bounded pre-relay rule. Bridges
+# and pluggable transports use Arti's own boundary (below); the in-process
+# webtunnel above is a separate path and is not supplied to Arti. When
+# bridges are configured Arti insists on them: if they cannot be used,
+# bootstrap fails instead of silently using public relays. See docs/adr/0008.
 [transports.arti]
 enabled = false
 # state_dir = "/absolute/path/to/arti-state"   # optional; absolute; Arti keeps state there (cache in <state_dir>/cache)
 # worker_threads = 2                           # 1..=16; Tokio worker threads for the Arti backend
+# bridges = ["Bridge webtunnel 192.0.2.55:443 <fingerprint> url=https://bridge.example/tunnel ver=1.0.0"]
+#                                                 # optional; torrc-style Arti bridge lines. SECRETS: keep this file private.
+# [[transports.arti.pt_transports]]             # optional; requires at least one bridge line above
+# protocols = ["webtunnel"]                     # required; protocol names this transport provides
+# path = "/absolute/path/to/pt-binary"          # managed form: Arti spawns this binary (not bundled; you provide it)
+# proxy_addr = "127.0.0.1:11080"                # unmanaged form instead: your own loopback PT listener
+# arguments = []                                # optional; managed form only
+# run_on_startup = false                        # optional; managed form only
 
 [transports.snowflake]
 enabled = false
