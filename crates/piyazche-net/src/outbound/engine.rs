@@ -12,6 +12,8 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "arti-transport")]
+use super::arti;
 use super::webtunnel::{self, WebTunnelSettings};
 use super::{Destination, Host};
 use crate::coordination::{
@@ -155,6 +157,11 @@ pub struct OutboundEngine {
     /// Present whenever the configuration built it; required only when the
     /// coordinator can select `Transport::WebTunnel`.
     webtunnel: Option<WebTunnelSettings>,
+    /// Present whenever the configuration built it (feature builds
+    /// only); required only when the coordinator can select
+    /// `Transport::Arti`.
+    #[cfg(feature = "arti-transport")]
+    arti: Option<Arc<arti::ArtiBackend>>,
     /// Outcome sink for health recording; absent in plain tests.
     observer: Option<Arc<dyn ConnectionObserver>>,
     /// Bounded fallback rule; absent means one attempt only.
@@ -171,6 +178,8 @@ impl OutboundEngine {
             connect_timeout,
             resolver: ResolverGate::shared(DEFAULT_RESOLVER_LIMIT),
             webtunnel: None,
+            #[cfg(feature = "arti-transport")]
+            arti: None,
             observer: None,
             retry: None,
         }
@@ -186,6 +195,15 @@ impl OutboundEngine {
     /// that selects webtunnel fails explicitly instead of falling back.
     pub fn with_webtunnel(mut self, settings: WebTunnelSettings) -> Self {
         self.webtunnel = Some(settings);
+        self
+    }
+
+    /// Supplies the Arti backend. Without it a plan that selects Arti
+    /// fails explicitly instead of falling back — the same rule as
+    /// webtunnel. Only exists in `arti-transport` builds.
+    #[cfg(feature = "arti-transport")]
+    pub fn with_arti(mut self, backend: Arc<arti::ArtiBackend>) -> Self {
+        self.arti = Some(backend);
         self
     }
 
@@ -287,6 +305,27 @@ impl OutboundEngine {
                     connect_direct(settings.endpoint(), self.connect_timeout, &self.resolver)?;
                 webtunnel::open(settings, sock, &context.destination, deadline)
             }
+            Transport::Arti => self.dial_arti(context),
+        }
+    }
+
+    /// Arti dial: one Tor stream to the destination, bounded by the same
+    /// connect deadline as every other transport (client creation,
+    /// on-demand bootstrap, circuit, and stream share it). In builds
+    /// without the feature the Arti path is never registered and the
+    /// coordinator refuses an enabled Arti transport, so this arm is
+    /// unreachable defence in depth: it fails explicitly, never direct.
+    fn dial_arti(&self, context: &ConnectionContext) -> Result<TcpStream, ConnectFailure> {
+        #[cfg(feature = "arti-transport")]
+        {
+            let backend = self.arti.as_ref().ok_or(ConnectFailure::Failed)?;
+            let deadline = Instant::now() + self.connect_timeout;
+            arti::open(backend, &context.destination, deadline)
+        }
+        #[cfg(not(feature = "arti-transport"))]
+        {
+            let _ = context;
+            Err(ConnectFailure::Failed)
         }
     }
 }

@@ -245,9 +245,16 @@ fn wrong_value_types_are_rejected() {
         ConfigErrorKind::InvalidValue,
         "health",
     );
-    let error = expect_error(&with_version("logging = [\"info\"]\n"));
+    // A string array parses, but `logging` must be a table.
+    assert_error(
+        &with_version("logging = [\"info\"]\n"),
+        ConfigErrorKind::InvalidValue,
+        "logging",
+    );
+    // Arrays of non-strings are still rejected by the parser.
+    let error = expect_error(&with_version("logging = [1, 2]\n"));
     assert_eq!(error.kind(), ConfigErrorKind::Syntax);
-    assert!(error.message().contains("arrays are not supported"));
+    assert!(error.message().contains("hold strings only"));
 }
 
 #[test]
@@ -939,4 +946,294 @@ fn a_version_1_file_without_phase4_keys_keeps_its_phase3_meaning() {
     assert_eq!(config.config_version, 1);
     assert_eq!(config.inbound.socks5.max_connections, 64);
     assert_eq!(config.diagnostics.max_events, 256);
+}
+
+#[test]
+fn arti_defaults_are_disabled_and_use_arti_owned_locations() {
+    let config =
+        Config::parse_str(&with_version("[transports.arti]\nenabled = true\n")).expect("valid");
+    assert!(config.transports.arti.enabled);
+    // No state_dir: Arti resolves its own OS-conventional locations.
+    assert!(config.transports.arti.state_dir.is_none());
+    assert_eq!(
+        config.transports.arti.worker_threads,
+        piyazche_config::DEFAULT_ARTI_WORKER_THREADS
+    );
+    assert!(!Config::default().transports.arti.enabled);
+}
+
+#[test]
+fn arti_rejects_unknown_keys() {
+    assert_error(
+        &with_version("[transports.arti]\nproxy_endpoint = \"127.0.0.1:9150\"\n"),
+        ConfigErrorKind::UnknownField,
+        "transports.arti.proxy_endpoint",
+    );
+    // `bridges` is a known key now, but a plain string is not an array of lines.
+    assert_error(
+        &with_version("[transports.arti]\nbridges = \"Bridge 192.0.2.1:443\"\n"),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.bridges",
+    );
+}
+
+#[test]
+fn arti_state_dir_must_be_absolute_and_is_never_echoed() {
+    let planted = "planted-secret-relative-state";
+    let error = expect_error(&with_version(&format!(
+        "[transports.arti]\nstate_dir = \"{planted}\"\n"
+    )));
+    assert_eq!(error.kind(), ConfigErrorKind::InvalidValue);
+    assert_eq!(error.key(), Some("transports.arti.state_dir"));
+    assert!(
+        !error.to_string().contains(planted),
+        "config error echoed the configured path: {error}"
+    );
+    Config::parse_str(&with_version(
+        "[transports.arti]\nstate_dir = \"/var/lib/piyazche/arti\"\n",
+    ))
+    .expect("an absolute state_dir is valid");
+}
+
+#[test]
+fn arti_worker_threads_are_bounded() {
+    for bad in [0, 17] {
+        assert_error(
+            &with_version(&format!("[transports.arti]\nworker_threads = {bad}\n")),
+            ConfigErrorKind::InvalidValue,
+            "transports.arti.worker_threads",
+        );
+    }
+    for good in [1, 16] {
+        Config::parse_str(&with_version(&format!(
+            "[transports.arti]\nworker_threads = {good}\n"
+        )))
+        .unwrap_or_else(|error| panic!("{good} must be valid: {error}"));
+    }
+}
+
+/// A fictitious WebTunnel bridge line used across the Arti bridge tests.
+/// 192.0.2.0/24 is TEST-NET-1 (documentation range): it must never be a
+/// real, routable bridge.
+const ARTIFACT_BRIDGE_LINE: &str = "Bridge webtunnel 192.0.2.55:443 \
+    0123456789ABCDEF0123456789ABCDEF01234567 \
+    url=https://example.invalid/tunnel ver=1.0.0";
+
+fn arti_with_bridge_and_pt(pt_table: &str) -> String {
+    format!("[transports.arti]\nenabled = true\nbridges = [\"{ARTIFACT_BRIDGE_LINE}\"]\n{pt_table}")
+}
+
+#[test]
+fn arti_managed_pt_transport_with_bridge_parses_and_stays_secret() {
+    let config = Config::parse_str(&with_version(&arti_with_bridge_and_pt(
+        "[[transports.arti.pt_transports]]\n\
+         protocols = [\"webtunnel\"]\n\
+         path = \"/usr/local/bin/lyrebird\"\n\
+         arguments = [\"-transport\", \"webtunnel\"]\n\
+         run_on_startup = true\n",
+    )))
+    .expect("managed PT transport with a bridge is valid");
+    let arti = &config.transports.arti;
+    assert_eq!(arti.bridges.len(), 1);
+    assert_eq!(arti.pt_transports.len(), 1);
+    let transport = &arti.pt_transports[0];
+    assert_eq!(transport.protocols, ["webtunnel"]);
+    assert_eq!(transport.path.as_deref(), Some("/usr/local/bin/lyrebird"));
+    assert!(transport.proxy_addr.is_none());
+    assert_eq!(transport.arguments, ["-transport", "webtunnel"]);
+    assert!(transport.run_on_startup);
+    // Neither the bridge line nor the binary path may reach `Debug`.
+    let debug = format!("{config:?}");
+    assert!(
+        !debug.contains("example.invalid") && !debug.contains("lyrebird"),
+        "Debug output leaked bridge or path material: {debug}"
+    );
+}
+
+#[test]
+fn arti_unmanaged_pt_transport_parses() {
+    let config = Config::parse_str(&with_version(&arti_with_bridge_and_pt(
+        "[[transports.arti.pt_transports]]\n\
+         protocols = [\"webtunnel\"]\n\
+         proxy_addr = \"127.0.0.1:11080\"\n",
+    )))
+    .expect("unmanaged loopback PT transport with a bridge is valid");
+    let transport = &config.transports.arti.pt_transports[0];
+    assert!(transport.path.is_none());
+    assert_eq!(transport.proxy_addr.as_deref(), Some("127.0.0.1:11080"));
+    assert!(transport.arguments.is_empty());
+    assert!(!transport.run_on_startup);
+}
+
+#[test]
+fn arti_pt_transports_require_a_bridge() {
+    assert_error(
+        &with_version(
+            "[[transports.arti.pt_transports]]\n\
+             protocols = [\"webtunnel\"]\n\
+             path = \"/usr/local/bin/lyrebird\"\n",
+        ),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports",
+    );
+}
+
+#[test]
+fn arti_pt_transport_needs_exactly_one_of_path_or_proxy_addr() {
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\n\
+             protocols = [\"webtunnel\"]\n\
+             path = \"/usr/local/bin/lyrebird\"\n\
+             proxy_addr = \"127.0.0.1:11080\"\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[1]",
+    );
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\nprotocols = [\"webtunnel\"]\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[1]",
+    );
+}
+
+#[test]
+fn arti_pt_managed_path_must_be_absolute_and_is_never_echoed() {
+    let planted = "planted-secret-relative-pt";
+    let error = expect_error(&with_version(&arti_with_bridge_and_pt(&format!(
+        "[[transports.arti.pt_transports]]\n\
+         protocols = [\"webtunnel\"]\n\
+         path = \"{planted}\"\n"
+    ))));
+    assert_eq!(error.kind(), ConfigErrorKind::InvalidValue);
+    assert_eq!(error.key(), Some("transports.arti.pt_transports[1].path"));
+    assert!(
+        !error.to_string().contains(planted),
+        "config error echoed the configured path: {error}"
+    );
+}
+
+#[test]
+fn arti_pt_proxy_addr_must_be_a_loopback_ip_with_a_port() {
+    for bad in [
+        "192.0.2.9:11080",
+        "localhost:11080",
+        "127.0.0.1:0",
+        "127.0.0.1",
+    ] {
+        assert_error(
+            &with_version(&arti_with_bridge_and_pt(&format!(
+                "[[transports.arti.pt_transports]]\n\
+                 protocols = [\"webtunnel\"]\n\
+                 proxy_addr = \"{bad}\"\n"
+            ))),
+            ConfigErrorKind::InvalidValue,
+            "transports.arti.pt_transports[1].proxy_addr",
+        );
+    }
+}
+
+#[test]
+fn arti_pt_protocols_are_required_and_unique() {
+    // Missing protocols entirely.
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\npath = \"/usr/local/bin/lyrebird\"\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[1].protocols",
+    );
+    // The same protocol claimed by two transports (Arti would silently
+    // let the last one win; the schema refuses instead).
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\n\
+             protocols = [\"webtunnel\"]\n\
+             path = \"/usr/local/bin/lyrebird\"\n\
+             [[transports.arti.pt_transports]]\n\
+             protocols = [\"webtunnel\"]\n\
+             proxy_addr = \"127.0.0.1:11080\"\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[2].protocols",
+    );
+    // Characters outside the protocol-name set.
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\n\
+             protocols = [\"web tunnel\"]\n\
+             path = \"/usr/local/bin/lyrebird\"\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[1].protocols",
+    );
+}
+
+#[test]
+fn arti_pt_managed_only_keys_require_a_path() {
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\n\
+             protocols = [\"webtunnel\"]\n\
+             proxy_addr = \"127.0.0.1:11080\"\n\
+             arguments = [\"-transport\", \"webtunnel\"]\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[1].arguments",
+    );
+    assert_error(
+        &with_version(&arti_with_bridge_and_pt(
+            "[[transports.arti.pt_transports]]\n\
+             protocols = [\"webtunnel\"]\n\
+             proxy_addr = \"127.0.0.1:11080\"\n\
+             run_on_startup = true\n",
+        )),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.pt_transports[1].run_on_startup",
+    );
+}
+
+#[test]
+fn arti_bridge_lines_must_be_nonempty_single_lines_and_are_never_echoed() {
+    assert_error(
+        &with_version("[transports.arti]\nbridges = [\"\"]\n"),
+        ConfigErrorKind::InvalidValue,
+        "transports.arti.bridges",
+    );
+    // A tab inside the line (via the TOML `\t` escape) is a control
+    // character: rejected without echoing any of the line.
+    let planted = "planted-bridge-secret";
+    let error = expect_error(&with_version(&format!(
+        "[transports.arti]\nbridges = [\"Bridge\\t192.0.2.1:443 {planted}\"]\n"
+    )));
+    assert_eq!(error.kind(), ConfigErrorKind::InvalidValue);
+    assert_eq!(error.key(), Some("transports.arti.bridges"));
+    assert!(
+        !error.to_string().contains(planted),
+        "config error echoed the bridge line: {error}"
+    );
+}
+
+#[test]
+fn arti_name_is_reserved_against_endpoint_ids() {
+    assert_error(
+        &with_version("[[endpoints]]\nid = \"arti\"\nhost = \"192.0.2.1\"\n"),
+        ConfigErrorKind::Conflict,
+        "endpoints[1].id",
+    );
+}
+
+#[test]
+fn arti_preferred_requires_the_transport_enabled() {
+    assert_error(
+        &with_version("[selection]\nmode = \"manual\"\npreferred = \"arti\"\n"),
+        ConfigErrorKind::Conflict,
+        "selection.preferred",
+    );
+    Config::parse_str(&with_version(
+        "[transports.arti]\nenabled = true\n[selection]\nmode = \"manual\"\npreferred = \"arti\"\nfallback_enabled = false\n",
+    ))
+    .expect("an enabled Arti transport may be preferred");
 }

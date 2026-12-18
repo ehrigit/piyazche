@@ -1,0 +1,47 @@
+name: Update Cargo.lock (arti-transport)
+
+# Manual maintenance workflow: resolves the full dependency graph
+# (including the optional arti-transport subtree) with network access and
+# commits the resulting Cargo.lock back to the dispatched branch.
+# The dev sandbox cannot reach crates.io, so the lockfile is produced
+# here instead of being hand-written. Dispatch with:
+#   gh workflow run update-lockfile.yml --ref <branch>
+# Resolution via `cargo check` updates the lockfile minimally (adds the
+# Arti subtree, keeps existing pins that remain compatible); review the
+# resulting commit diff before relying on it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update-lockfile:
+    name: Resolve and commit Cargo.lock
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arti build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev liblzma-dev pkg-config
+
+      # rustup reads rust-toolchain.toml (stable).
+      - name: Resolve lockfile for the Arti feature
+        run: cargo check -p piyazche-net --features arti-transport
+
+      - name: Commit Cargo.lock if changed
+        run: |
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          git commit -m "chore: lock Cargo.lock for arti-transport"
+          git push origin "HEAD:${{ github.ref_name }}"

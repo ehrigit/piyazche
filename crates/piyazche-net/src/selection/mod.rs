@@ -147,6 +147,11 @@ pub struct DecisionRecord {
 pub struct PathRuntimeConfig {
     /// Register the webtunnel path (enabled in configuration).
     pub webtunnel_enabled: bool,
+    /// Register the Arti path. Honoured only in `arti-transport` builds:
+    /// without the feature the path is never registered, so it can never
+    /// be selected — configuration that enables Arti is refused earlier,
+    /// during coordination planning.
+    pub arti_enabled: bool,
     /// Configured endpoints: probe targets and health inputs.
     pub endpoints: Vec<EndpointTarget>,
     pub policy: SelectionPolicy,
@@ -542,13 +547,16 @@ pub struct PathRuntime {
 
 impl PathRuntime {
     /// Builds the runtime: registers direct TCP always, webtunnel when
-    /// enabled. Registry capacity is fixed; registration failures are
-    /// construction errors.
+    /// enabled, and arti when enabled in `arti-transport` builds. Registry
+    /// capacity is fixed; registration failures are construction errors.
     pub fn new(config: PathRuntimeConfig) -> Result<Self, RegistryError> {
         let registry = PathRegistry::standard();
         registry.register(PathRecord::new(PathId::Direct))?;
         if config.webtunnel_enabled {
             registry.register(PathRecord::new(PathId::WebTunnel))?;
+        }
+        if config.arti_enabled && cfg!(feature = "arti-transport") {
+            registry.register(PathRecord::new(PathId::Arti))?;
         }
         let probe_gate =
             ProbeGate::new(usize::try_from(config.health.max_concurrent_probes).unwrap_or(1));
@@ -711,6 +719,7 @@ impl ConnectionObserver for PathRuntime {
         let path = match transport {
             Transport::Direct => PathId::Direct,
             Transport::WebTunnel => PathId::WebTunnel,
+            Transport::Arti => PathId::Arti,
         };
         let now = self.clock.now();
         let mut inner = self.lock();
@@ -738,6 +747,7 @@ impl ConnectionObserver for PathRuntime {
         let path = match transport {
             Transport::Direct => PathId::Direct,
             Transport::WebTunnel => PathId::WebTunnel,
+            Transport::Arti => PathId::Arti,
         };
         let now = self.clock.now();
         let dimension = failure_dimension(failure);
@@ -818,6 +828,7 @@ mod tests {
     ) -> PathRuntime {
         PathRuntime::new(PathRuntimeConfig {
             webtunnel_enabled: webtunnel,
+            arti_enabled: false,
             endpoints: Vec::new(),
             policy,
             health,
@@ -1243,6 +1254,7 @@ mod tests {
         policy.preferred = Some(PathId::WebTunnel);
         let runtime = PathRuntime::new(PathRuntimeConfig {
             webtunnel_enabled: true,
+            arti_enabled: false,
             endpoints: Vec::new(),
             policy,
             health: health(3, 30),
@@ -1254,6 +1266,80 @@ mod tests {
         let plan = runtime.plan(&context(1)).expect("plan");
         assert_eq!(plan.transport, Transport::WebTunnel);
         assert!(plan.first_flight.is_some());
+    }
+
+    #[test]
+    fn arti_path_is_registered_only_when_enabled_and_compiled_in() {
+        let (_m, clock) = clock();
+        let mut policy = auto_policy();
+        policy.mode = SelectionMode::Manual;
+        policy.preferred = Some(PathId::Arti);
+        let runtime = PathRuntime::new(PathRuntimeConfig {
+            webtunnel_enabled: false,
+            arti_enabled: true,
+            endpoints: Vec::new(),
+            policy,
+            health: health(3, 30),
+            segmentation: None,
+            runner: None,
+            clock,
+        })
+        .expect("runtime");
+        let paths: Vec<PathId> = runtime.paths().into_iter().map(|(id, _, _)| id).collect();
+        if cfg!(feature = "arti-transport") {
+            assert_eq!(paths, vec![PathId::Direct, PathId::Arti]);
+            // Manual Arti selects Arti itself, never a substitute.
+            let decision = runtime.decide(1).expect("manual arti decision");
+            assert_eq!(decision.path, PathId::Arti);
+            assert_eq!(decision.transport, Transport::Arti);
+            assert_eq!(decision.reason, REASON_MANUAL);
+        } else {
+            // Without the feature the path is never registered, so manual
+            // Arti refuses — there is no silent substitution with direct.
+            assert_eq!(paths, vec![PathId::Direct]);
+            let issues = runtime.decide(1).expect_err("manual arti must refuse");
+            assert_eq!(issues[0].subject, Subject::Path("arti"));
+            assert_eq!(issues[0].kind, IssueKind::InvalidParameters);
+        }
+    }
+
+    #[test]
+    fn a_failed_arti_connection_never_poisons_direct_health() {
+        // Observer classification: an Arti transport failure lands on the
+        // Arti path's transport dimension only. Direct stays unknown.
+        let (_m, clock) = clock();
+        let runtime = PathRuntime::new(PathRuntimeConfig {
+            webtunnel_enabled: true,
+            arti_enabled: true,
+            endpoints: Vec::new(),
+            policy: auto_policy(),
+            health: health(1, 30),
+            segmentation: None,
+            runner: None,
+            clock,
+        })
+        .expect("runtime");
+        runtime.failed(
+            Transport::Arti,
+            &ConnectFailure::Failed,
+            Duration::from_millis(1),
+        );
+        let direct = runtime
+            .paths()
+            .into_iter()
+            .find(|(id, _, _)| *id == PathId::Direct)
+            .expect("direct");
+        assert_eq!(direct.2.state, HealthState::Unknown);
+        if cfg!(feature = "arti-transport") {
+            // With Arti registered, the failure is recorded on Arti's own
+            // transport dimension (threshold 1 → unhealthy immediately).
+            let arti = runtime
+                .paths()
+                .into_iter()
+                .find(|(id, _, _)| *id == PathId::Arti)
+                .expect("arti registered");
+            assert_eq!(arti.2.state, HealthState::Unhealthy);
+        }
     }
 
     #[test]

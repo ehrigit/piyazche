@@ -2,16 +2,24 @@
 //!
 //! The engine accepts a [`Destination`] (inside a [`crate::coordination::ConnectionContext`])
 //! and returns a connected TCP stream plus the plan it was opened under. It has
-//! no knowledge of SOCKS5. Two transports exist: direct TCP (a baseline, not
-//! a circumvention mechanism) and the [`webtunnel`] bridge, which the
+//! no knowledge of SOCKS5. Three transports exist: direct TCP (a baseline, not
+//! a circumvention mechanism), the [`webtunnel`] bridge, and — only in
+//! `arti-transport` builds — the [`arti`] backend, each of which the
 //! coordinator must select explicitly.
 
+#[cfg(feature = "arti-transport")]
+pub mod arti;
 pub(crate) mod engine;
 mod relay;
 pub mod webtunnel;
 
 use std::net::IpAddr;
 
+#[cfg(feature = "arti-transport")]
+pub use arti::{
+    ArtiBackend, ArtiBackendError, ArtiFailureKind, ArtiPtTransport, ArtiPtTransportKind,
+    ArtiSettings, ArtiState,
+};
 pub use engine::{ConnectFailure, Connected, ConnectionObserver, OutboundEngine, RetryPolicy};
 pub use relay::{relay, FirstFlightSpec, RelayOutcome};
 pub use webtunnel::{WebTunnelError, WebTunnelSettings};

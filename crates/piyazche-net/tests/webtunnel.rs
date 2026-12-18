@@ -574,6 +574,7 @@ fn webtunnel_is_selected_through_the_path_runtime_end_to_end() {
     let runtime = Arc::new(
         PathRuntime::new(PathRuntimeConfig {
             webtunnel_enabled: true,
+            arti_enabled: false,
             endpoints: Vec::new(),
             policy: SelectionPolicy {
                 mode: SelectionMode::Manual,

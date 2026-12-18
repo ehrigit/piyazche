@@ -13,6 +13,10 @@ pub enum Transport {
     /// endpoint, TLS, an HTTP Upgrade to RFC 6455, then the stream carried
     /// as WebSocket binary frames.
     WebTunnel,
+    /// Arti-backed Tor stream: a real Tor circuit stream established by
+    /// the Arti client (only in `arti-transport` builds), bridged onto a
+    /// local socket pair so the relay is unchanged.
+    Arti,
 }
 
 impl Transport {
@@ -21,6 +25,7 @@ impl Transport {
         match self {
             Self::Direct => "direct_tcp",
             Self::WebTunnel => "webtunnel",
+            Self::Arti => "arti",
         }
     }
 
@@ -29,9 +34,12 @@ impl Transport {
     /// WebTunnel carries the first flight on the local socket exactly as
     /// Direct does, so segmentation still splits the opening writes; the
     /// tunnel wraps whatever reaches it in TLS records and WebSocket frames.
+    /// Arti is identical from the relay's point of view: the first flight
+    /// happens on the local pair before the bridge thread, so segmentation
+    /// splits the opening writes the same way.
     pub const fn capabilities(self) -> &'static [Capability] {
         match self {
-            Self::Direct | Self::WebTunnel => &[
+            Self::Direct | Self::WebTunnel | Self::Arti => &[
                 Capability::ClientHelloAccess,
                 Capability::StreamWriteControl,
             ],

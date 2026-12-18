@@ -140,6 +140,15 @@ impl Section {
         }
     }
 
+    /// Optional array of strings. Absent means `None`.
+    pub(crate) fn text_list(&mut self, key: &str) -> Result<Option<Vec<String>>, ConfigError> {
+        match self.take_value(key)? {
+            None => Ok(None),
+            Some((Value::StrList(items), _)) => Ok(Some(items)),
+            Some((_, line)) => Err(self.invalid(key, "an array of strings", Some(line))),
+        }
+    }
+
     /// Optional boolean.
     pub(crate) fn flag(&mut self, key: &str) -> Result<Option<bool>, ConfigError> {
         match self.take_value(key)? {

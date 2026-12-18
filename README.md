@@ -32,8 +32,17 @@ against any real middlebox. Read the status table before relying on any feature.
   wire-compatible with the Tor WebTunnel pluggable transport (see
   `docs/adr/0004`, `docs/adr/0007`, and
   `docs/reports/phase-8-webtunnel-transport.md`)
+- Tor transport (`transports.arti`, optional `--features arti-transport` builds
+  only, Rust >= 1.92): real Tor streams via the Arti client library, selected
+  like every other path (`selection.preferred = "arti"`, or the `auto` pool).
+  Arti bridges/pluggable transports are configurable in the same builds
+  (user-provided PT binary or loopback listener; the in-process webtunnel
+  is a separate path, not a Tor PT).
+  Enabling it in a build without the feature is refused (exit 4), never
+  silently replaced with direct TCP. No bridges or pluggable transports are
+  configured. See `docs/adr/0008`
 - Path selection (`selection`): a bounded in-process registry of outbound paths
-  (direct, plus webtunnel when enabled) with per-path **transport health**
+  (direct, plus webtunnel when enabled, plus arti in `arti-transport` builds) with per-path **transport health**
   (did the handshake complete?) and **endpoint health** (did a destination
   answer?), `manual` / `prefer` / `auto` policies, deterministic tie-breaks,
   anti-flapping hysteresis and minimum dwell, and a human-readable reason on
@@ -108,6 +117,7 @@ Implementation status in this build:
 | SNI rewriting | NotImplemented |
 | Padding | NotImplemented |
 | WebTunnel transport (in-process WebSocket over TLS) | Implemented |
+| Tor transport (Arti, `--features arti-transport` builds only) | Implemented (optional feature; refusing when enabled in other builds) |
 | Snowflake transport | Unsupported (refused when enabled) |
 | Signal shutdown (SIGINT/SIGTERM) | NotImplemented |
 
@@ -120,7 +130,8 @@ Every future module defaults to `enabled = false`.
 - Checked, not run: Linux aarch64 (`aarch64-unknown-linux-gnu`), type-check only.
 - Android via Termux (aarch64, no root), owner-reported: clippy and `cargo build
   --workspace` PASS; `check`, `status`, and `run` executed. **The crate test suite is not
-  passing on Termux: three tests fail** and are under investigation. The agent did not
+  passing on Termux: three tests fail** and are under investigation. The optional Arti
+  build is not verified on Termux (see [`docs/termux.md`](docs/termux.md)). The agent did not
   reproduce these results. See [`docs/platforms.md`](docs/platforms.md) and
   [`docs/reports/final-project-completion.md`](docs/reports/final-project-completion.md).
 

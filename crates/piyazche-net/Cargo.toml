@@ -8,7 +8,19 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# Optional Arti-backed Tor transport. Off by default: builds without it do
+# not compile Arti at all. Requires Rust >= 1.92 (arti-client's MSRV).
+# Only the features the adapter actually uses are enabled upstream:
+# tokio runtime, native-tls (Arti's mature default TLS backend),
+# compression (xz/zstd directory downloads), and static-sqlite (bundled
+# SQLite, so no system sqlite library or pkg-config is needed).
+[features]
+arti-transport = ["dep:arti-client", "dep:tokio", "dep:tor-rtcompat", "piyazche-core/arti-transport"]
+
 [dependencies]
 piyazche-core = { path = "../piyazche-core" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17"
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "native-tls", "compression", "static-sqlite", "pt-client"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync"], optional = true }
+tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "native-tls"], optional = true }

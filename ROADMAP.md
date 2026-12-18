@@ -18,15 +18,21 @@ implementation requests for this project, not by this roadmap:
 | 2 | SOCKS5 inbound, direct TCP outbound, bidirectional relay, bind and health bind check | Partly section 2.2 (portable network baseline). |
 | 9 | Path registry, health engine (transport vs endpoint), selection policy (manual/prefer/auto), bounded adaptive fallback | Sections 2.3 (health model), 2.4 (selection policy), and the path-level part of 5.3 (fallback and adaptation). See `docs/adr/0007`. |
 | 3 | Coordination (execution plan, refusal, degrade or reject), application-level segmentation, SNI and padding reported as not implemented | Partly sections 4.1 and 4.3 (strategy contract, segmentation) and 5.2 (planner). SNI (4.2) and padding (4.4) are **not** implemented. |
+| 10 | Optional Tor transport via the Arti client library (`arti-transport` feature): real Tor streams as a selection-pool path with ADR 0007 health/fallback semantics | Partly sections 3.1 (transport adapter) and 5.3 (fallback and adaptation). See `docs/adr/0008`. |
 | 4 | Fault tolerance, resource bounds, stability tests, cross-platform readiness | Partly section 6.4 (reliability). Section 6.1 and 6.2 (Linux and Termux matrix) are **not** verified; see `docs/platforms.md`. |
 
 Items that are still open in this roadmap:
 
 - **Roadmap Phase 3 is partly delivered.** WebTunnel shipped in delivered
   Phase 8 as an in-process transport (`docs/reports/phase-8-webtunnel-transport.md`)
-  and joined the selection pool in delivered Phase 9. Snowflake remains
-  unsupported: enabling it is always refused, even under `degrade`. The external
-  transport executable adapters are not implemented.
+  and joined the selection pool in delivered Phase 9. Delivered Phase 10 adds
+  real Tor via the optional Arti backend (`docs/adr/0008`), including Arti
+  bridges/pluggable transports through Arti's own boundary (user-provided PT
+  binaries or loopback listeners; none bundled). The in-process webtunnel is
+  not a Tor PT and is not supplied to Arti (ADR 0004, ADR 0008 §6); Snowflake
+  bridge setups are unverified. The `[transports.snowflake]` executable
+  adapter remains unimplemented: enabling it is always refused, even under
+  `degrade`.
 - **The Phase 0 review gate is unresolved.** Its exit checklist is not complete, so
   the "do not start broad implementation" gate is open. Work has proceeded under the
   scope in `GOALS.md`; this gate has not been formally closed.

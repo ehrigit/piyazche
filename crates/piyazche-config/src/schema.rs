@@ -10,10 +10,10 @@ use piyazche_core::{LogFormat, LogLevel};
 
 use crate::error::{ConfigError, ConfigErrorKind};
 use crate::model::{
-    Config, Diagnostics, Endpoint, Health, Inbound, Logging, Outbound, PaddingConfig, Paths,
-    SegmentationConfig, Selection, SelectionMode, Socks5, Strategies, ToggleConfig,
-    TransportConfig, Transports, UnsupportedCombination, UploadPolicy, WebTunnelConfig,
-    CONFIG_VERSION,
+    ArtiConfig, ArtiPtTransportConfig, Config, Diagnostics, Endpoint, Health, Inbound, Logging,
+    Outbound, PaddingConfig, Paths, SegmentationConfig, Selection, SelectionMode, Socks5,
+    Strategies, ToggleConfig, TransportConfig, Transports, UnsupportedCombination, UploadPolicy,
+    WebTunnelConfig, CONFIG_VERSION,
 };
 use crate::section::Section;
 use crate::toml_subset::{Item, Table, Value};
@@ -284,11 +284,53 @@ fn transports(root: &mut Section) -> Result<Transports, ConfigError> {
         .section("transports")?
         .unwrap_or_else(|| Section::empty("transports"));
     let webtunnel = webtunnel(&mut s)?;
+    let arti = arti(&mut s)?;
     let snowflake = transport(&mut s, "snowflake")?;
     s.finish()?;
     Ok(Transports {
         webtunnel,
+        arti,
         snowflake,
+    })
+}
+
+/// `[transports.arti]`: the optional Arti Tor transport. Bridges are an
+/// array of strings under `bridges`; pluggable transports are
+/// `[[transports.arti.pt_transports]]` tables, mirroring Arti's own
+/// managed/unmanaged transport configuration (ADR 0008 §6). Semantic
+/// pairing rules (exactly one of `path`/`proxy_addr`, loopback-only
+/// unmanaged listeners, no transports without bridges) live in
+/// `validate_arti`.
+fn arti(parent: &mut Section) -> Result<ArtiConfig, ConfigError> {
+    let defaults = ArtiConfig::default();
+    let mut s = parent
+        .section("arti")?
+        .unwrap_or_else(|| Section::empty("transports.arti"));
+    let enabled = s.flag("enabled")?.unwrap_or(defaults.enabled);
+    let state_dir = s.text("state_dir")?;
+    let worker_threads = s
+        .ranged("worker_threads", limits::ARTI_WORKER_THREADS)?
+        .unwrap_or(defaults.worker_threads);
+    let bridges = s.text_list("bridges")?.unwrap_or_default();
+    let mut pt_transports = Vec::new();
+    for mut t in s.array("pt_transports")? {
+        let transport = ArtiPtTransportConfig {
+            protocols: t.text_list("protocols")?.unwrap_or_default(),
+            path: t.text("path")?,
+            proxy_addr: t.text("proxy_addr")?,
+            arguments: t.text_list("arguments")?.unwrap_or_default(),
+            run_on_startup: t.flag("run_on_startup")?.unwrap_or(false),
+        };
+        t.finish()?;
+        pt_transports.push(transport);
+    }
+    s.finish()?;
+    Ok(ArtiConfig {
+        enabled,
+        state_dir,
+        worker_threads,
+        bridges,
+        pt_transports,
     })
 }
 
