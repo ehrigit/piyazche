@@ -65,6 +65,10 @@ pub enum Subject {
     Transport(&'static str),
     /// A traffic-handling strategy.
     Strategy(StrategyId),
+    /// A registered path, named by its stable id (`direct`, `webtunnel`).
+    /// Used by runtime selection refusals, which concern path state rather
+    /// than a configuration section.
+    Path(&'static str),
 }
 
 /// The kind of planning problem.
@@ -101,6 +105,77 @@ pub struct Issue {
 /// Fixed text for an out-of-range strategy parameter.
 pub const INVALID_PARAMETERS: &str =
     "a parameter is outside its allowed range; the strategy was not planned";
+
+/// How a path is chosen for a connection.
+///
+/// The configuration crate owns the user-facing enum; this is the
+/// networking-side mirror, the same pattern as
+/// [`super::UnsupportedPolicy`](super::UnsupportedPolicy).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionMode {
+    /// Use only the configured preferred path; never substitute.
+    Manual,
+    /// Prefer the configured path; use an eligible alternative only under
+    /// the fallback rules.
+    Prefer,
+    /// Choose among eligible registered paths by measured health.
+    Auto,
+}
+
+impl SelectionMode {
+    /// Stable identifier for logs and status.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+            Self::Prefer => "prefer",
+        }
+    }
+}
+
+/// The bounded-fallback rule carried by a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FallbackRule {
+    /// Whether fallback to an eligible alternative path is permitted.
+    pub enabled: bool,
+    /// Most extra connection attempts after the first failure. Meaningful
+    /// only when `enabled`.
+    pub max_attempts: u32,
+    /// Delay between fallback attempts. Also the anti-storm window: a path
+    /// whose most recent observation is a failure within twice this window
+    /// is demoted out of the candidate set while fallback is permitted.
+    pub backoff: std::time::Duration,
+}
+
+impl Default for FallbackRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_attempts: 2,
+            backoff: std::time::Duration::from_millis(250),
+        }
+    }
+}
+
+impl FallbackRule {
+    /// A rule with fallback switched off.
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            max_attempts: 0,
+            backoff: std::time::Duration::ZERO,
+        }
+    }
+
+    /// Short description for status lines.
+    pub fn describe(&self) -> String {
+        if !self.enabled {
+            "disabled by configuration".to_string()
+        } else {
+            format!("bounded to {} extra attempt(s)", self.max_attempts)
+        }
+    }
+}
 
 /// Why a connection or configuration cannot be planned.
 #[derive(Debug, Clone, PartialEq, Eq)]

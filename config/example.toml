@@ -53,24 +53,36 @@ host = "192.0.2.10"            # host name or IP literal; never printed by diagn
 port = 443                     # 1..=65535
 tls = true                     # default true
 
-[selection]                    # reserved for the Phase 2 selector
-# auto   : choose among eligible paths by health (default)
-# manual : use only `preferred`; requires fallback_enabled = false
-# prefer : try `preferred` first, then other eligible paths
+[selection]                    # path selection, health, and bounded fallback
+# auto   : choose among eligible paths by measurable health (default)
+# manual : use only `preferred`, never a substitute; requires fallback_enabled = false
+# prefer : try `preferred` first, then other eligible paths with a stated reason
 mode = "auto"
-# preferred = "example-direct" # only with manual or prefer; an endpoint id, or an enabled transport
+# preferred = "direct"          # only with manual or prefer; "direct", an
+                                # enabled transport, or an endpoint id
 fallback_enabled = true
 # reject  : refuse a combination that cannot be honoured (default)
 # degrade : continue with a reduced plan that is reported
 unsupported_combination = "reject"
+# Anti-flapping bounds. A healthy incumbent is kept at least this long
+# before a voluntary switch, and a challenger must beat it by this many
+# health points (equal states never switch).
+min_dwell_secs = 30              # 0..=3600 seconds
+hysteresis_points = 10           # 0..=100 points
+# Bounded adaptive fallback: at most this many extra dials per connection,
+# separated by this delay. The delay also sets the short window in which a
+# just-failed path is demoted out of auto/prefer candidates.
+max_fallback_attempts = 2        # 1..=8 extra attempts (0 only under manual)
+fallback_backoff_ms = 250        # 0..=60000 ms
 
-# Transports are independent and disabled by default. Enabling one is
-# validated, but no transport is implemented in this build, so it is refused
-# and never started.
-# WebTunnel: an in-process WebSocket-over-TLS bridge (no external executable).
-# The coordinator selects it only with selection.preferred = "webtunnel";
-# enabling it without selecting it is refused, never silently replaced by
-# direct TCP. See docs/adr/0004 and docs/reports/phase-8-webtunnel-transport.md.
+# Transports are independent and disabled by default; enabling one is
+# validated. WebTunnel (in-process WebSocket-over-TLS bridge, no external
+# executable) joins the selection pool when enabled: `auto` picks per
+# connection with a stated reason, `manual` still never substitutes a
+# pinned path, and `prefer` falls back only when the preferred path is
+# ineligible. Snowflake stays unsupported and is always refused.
+# See docs/adr/0004, docs/adr/0007, and
+# docs/reports/phase-8-webtunnel-transport.md.
 [transports.webtunnel]
 enabled = false
 # wss_url = "wss://tunnel.example.com/secret-path"   # required when enabled; wss:// only
@@ -85,7 +97,8 @@ enabled = false
 #
 # `unsupported_combination` in [selection] decides what happens when an enabled
 # strategy cannot run: "reject" refuses to start, "degrade" starts without it
-# and reports which strategy was dropped. Enabled transports are always refused.
+# and reports which strategy was dropped. Unimplemented transports (snowflake)
+# are always refused; an enabled webtunnel is a selection-pool candidate.
 
 # Not implemented in this build. Enabling it is refused under "reject" and
 # reported as dropped under "degrade". Nothing is rewritten.

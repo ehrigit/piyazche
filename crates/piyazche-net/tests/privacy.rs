@@ -164,7 +164,8 @@ fn client_hello_with_sni(host: &str) -> Vec<u8> {
 #[test]
 fn strategy_events_never_carry_planted_sni_or_payload() {
     use piyazche_net::coordination::{
-        CoordinationSettings, ExecutionPlan, StrategyRequest, UnsupportedPolicy,
+        CoordinationSettings, ExecutionPlan, FallbackRule, SelectionMode, StrategyRequest,
+        UnsupportedPolicy,
     };
     use piyazche_net::strategy::segmentation::SegmentationSettings;
     use piyazche_net::StrategyId;
@@ -178,6 +179,8 @@ fn strategy_events_never_carry_planted_sni_or_payload() {
             StrategyRequest::Segmentation(SegmentationSettings::new(16, 0).unwrap()),
         ],
         policy: UnsupportedPolicy::Degrade,
+        mode: SelectionMode::Auto,
+        fallback: FallbackRule::default(),
     })
     .expect("degraded plan");
     let harness = Harness::start_with_plan(plan);

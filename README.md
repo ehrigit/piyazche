@@ -25,11 +25,29 @@ against any real middlebox. Read the status table before relying on any feature.
   IPv6, and domain names; handshake and idle timeouts; loopback-only bind
 - Direct TCP outbound with connect timeout and bidirectional relay
 - WebTunnel transport (`transports.webtunnel`): an in-process WebSocket-over-TLS
-  bridge, selected explicitly with `selection.preferred = "webtunnel"`; the SOCKS
-  destination travels in the Upgrade `Host` header. Not the external WebTunnel
-  executable adapter and not claimed to be wire-compatible with the Tor
-  WebTunnel pluggable transport (see `docs/adr/0004` and
+  bridge; the SOCKS destination travels in the Upgrade `Host` header. When enabled
+  it joins the selection pool: `auto` picks it per connection by measured health,
+  `prefer`/`manual` can pin it, and it is never substituted for a pinned path
+  silently. Not the external WebTunnel executable adapter and not claimed to be
+  wire-compatible with the Tor WebTunnel pluggable transport (see
+  `docs/adr/0004`, `docs/adr/0007`, and
   `docs/reports/phase-8-webtunnel-transport.md`)
+- Path selection (`selection`): a bounded in-process registry of outbound paths
+  (direct, plus webtunnel when enabled) with per-path **transport health**
+  (did the handshake complete?) and **endpoint health** (did a destination
+  answer?), `manual` / `prefer` / `auto` policies, deterministic tie-breaks,
+  anti-flapping hysteresis and minimum dwell, and a human-readable reason on
+  every decision (`path.selected` in diagnostics, `selection decision:` in
+  `status`). Probes run only under `run`, bounded by `[health]`, and never probe
+  the public Internet beyond the destinations you configure (see
+  `docs/adr/0007`)
+- Adaptive fallback: a failed connection attempt is classified, recorded on the
+  correct health dimension, cooled down, and re-planned within
+  `max_fallback_attempts` and `fallback_backoff_ms` — strictly **before** any
+  application byte is relayed, so no payload can be duplicated. Coordination
+  refusals are never retried. There is no mid-stream path migration: once a
+  relay starts, a later failure ends that connection explicitly (see
+  `docs/adr/0007`)
 - `piyazche status`: actual configured and listening state (text or JSON)
 - `piyazche check`: validates the configuration and bind-tests the listener. It makes
   no external requests and keeps no listener open
@@ -60,8 +78,6 @@ against any real middlebox. Read the status table before relying on any feature.
 
 ### Not implemented yet
 
-- Endpoint probing and health monitoring (`health`), and path selection. Health
-  settings are validated only.
 - Snowflake transport (`transports.snowflake`): may be enabled in config, but it
   is always refused (even under `degrade`) and nothing is started. The external
   transport executable adapters (including ROADMAP's
@@ -74,8 +90,8 @@ against any real middlebox. Read the status table before relying on any feature.
 - Signal handling (SIGINT/Ctrl-C, SIGTERM): not implemented. Stop `run` by closing
   standard input (Ctrl-D). Ctrl-C ends the process without draining connections.
   Deferred: it needs a dependency or `unsafe` code, which this project does not use.
-- Adaptive fallback. `[selection].fallback_enabled` is validated but unused; `status`
-  reports it as validated only.
+- Mid-stream path migration: fallback happens only before a connection is
+  established; an established relay is never moved to another path.
 - SOCKS5 `BIND` and `UDP ASSOCIATE` (refused with reply `0x07`).
 
 Implementation status in this build:
@@ -86,6 +102,9 @@ Implementation status in this build:
 | Direct TCP outbound | Implemented |
 | Relay | Implemented |
 | TLS ClientHello segmentation (application-level write splitting) | Implemented |
+| Path registry, health engine, selection (manual/prefer/auto) | Implemented |
+| Adaptive fallback before connection setup (bounded) | Implemented |
+| Mid-stream path migration | NotImplemented (explicit connection failure instead) |
 | SNI rewriting | NotImplemented |
 | Padding | NotImplemented |
 | WebTunnel transport (in-process WebSocket over TLS) | Implemented |

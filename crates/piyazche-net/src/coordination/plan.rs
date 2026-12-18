@@ -2,8 +2,13 @@
 //!
 //! The rules, in order:
 //!
-//! 1. A transport that is enabled is always refused. Nothing silently falls
-//!    back to direct TCP, under either policy.
+//! 1. A transport this build does not implement (snowflake) is always
+//!    refused, under either policy. WebTunnel, when enabled, joins the
+//!    selection pool: `manual` and `prefer` pin it only when
+//!    `selection.preferred` names it, `auto` considers it per connection
+//!    through the runtime selector, and the plan's initial transport under
+//!    `auto` is the deterministic default (direct TCP). Nothing is ever
+//!    substituted silently: every runtime decision carries a reason.
 //! 2. Each requested strategy must be runnable on the path: its required
 //!    capabilities must be provided by the transport, and it must have a
 //!    runtime implementation.
@@ -16,7 +21,10 @@
 //! The plan is built once, before any listener binds. A plan that is refused
 //! means nothing starts.
 
-use super::interface::{ConnectionPlan, Issue, IssueKind, Subject, Transport, INVALID_PARAMETERS};
+use super::interface::{
+    ConnectionPlan, FallbackRule, Issue, IssueKind, SelectionMode, Subject, Transport,
+    INVALID_PARAMETERS,
+};
 use crate::strategy::segmentation::SegmentationSettings;
 use crate::strategy::{catalog, Descriptor, StrategyId, Support};
 
@@ -24,10 +32,10 @@ use crate::strategy::{catalog, Descriptor, StrategyId, Support};
 /// implementation in this build.
 pub const TRANSPORT_NOT_IMPLEMENTED: &str =
     "transports are not implemented in this build; an enabled transport is refused, never started or simulated";
-/// Fixed text for an implemented transport that configuration enables but
-/// does not select.
-pub const TRANSPORT_NOT_SELECTED: &str =
-    "the transport is enabled but not selected; set selection.preferred = \"webtunnel\" with mode \"manual\" or \"prefer\", or disable the transport";
+/// Fixed text when `manual` or `prefer` is configured without a preferred
+/// path. Configuration validation refuses this first; the plan refuses it
+/// again as defence in depth.
+pub const PREFERRED_REQUIRED: &str = "mode `manual` or `prefer` requires selection.preferred";
 /// The configuration path of the webtunnel transport.
 pub const WEBTUNNEL_PATH: &str = "transports.webtunnel";
 /// The `selection.preferred` value that selects the webtunnel transport.
@@ -96,19 +104,40 @@ impl StrategyRequest {
 pub struct CoordinationSettings {
     /// Configuration paths of enabled transports, such as `transports.webtunnel`.
     pub enabled_transports: Vec<&'static str>,
-    /// `selection.preferred` from configuration: an endpoint id or the name
-    /// of a transport. `None` under mode `auto`.
+    /// `selection.preferred` from configuration: an endpoint id, `direct`,
+    /// or the name of a transport. `None` under mode `auto`.
     pub preferred: Option<String>,
     /// Enabled strategies, in any order.
     pub strategies: Vec<StrategyRequest>,
     pub policy: UnsupportedPolicy,
+    /// `selection.mode`: how the runtime selector picks per connection.
+    pub mode: SelectionMode,
+    /// `selection.fallback` rules for bounded switching between paths.
+    pub fallback: FallbackRule,
 }
 
 /// Fallback decisions, stated explicitly in every plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fallback {
-    /// There is no other transport to fall back to in this build.
+    /// There is no other registered path in this build.
     NoAlternative,
+    /// Another path exists but fallback is not permitted (manual mode, or
+    /// `fallback_enabled = false`).
+    Disabled,
+    /// Another path exists and may be tried, bounded to this many extra
+    /// connection attempts per connection.
+    Bounded(u32),
+}
+
+impl Fallback {
+    /// Description for status lines and plan output.
+    pub fn describe(self) -> String {
+        match self {
+            Self::NoAlternative => "none (no alternative transport in this build)".to_string(),
+            Self::Disabled => "disabled by configuration".to_string(),
+            Self::Bounded(attempts) => format!("bounded to {attempts} extra attempt(s)"),
+        }
+    }
 }
 
 /// The outcome for one requested strategy.
@@ -220,15 +249,21 @@ impl ExecutionPlan {
     }
 }
 
-/// Selects the transport for every connection, or refuses the plan with every
+/// Selects the initial transport for the plan, or refuses it with every
 /// transport problem found.
 ///
 /// Rules, in order:
 /// 1. A transport this build does not implement is refused under either
 ///    policy; it is never started or simulated.
-/// 2. An enabled transport is never dropped silently: webtunnel must be the
-///    transport `selection.preferred` names, or the plan is refused.
-/// 3. With no enabled transport the plan is direct TCP, exactly as before.
+/// 2. `manual` and `prefer` take their initial transport from
+///    `selection.preferred`: `webtunnel` names the tunnel, anything else
+///    (an endpoint id or `direct`) plans direct TCP. A missing preferred
+///    path under these modes refuses the plan (configuration validation
+///    refuses it first; this is defence in depth).
+/// 3. `auto` plans the deterministic default, direct TCP; the runtime
+///    selector chooses the actual path per connection from the registered
+///    pool, with a human-readable reason for every decision.
+/// 4. With no enabled transport the plan is direct TCP, exactly as before.
 fn select_transport(settings: &CoordinationSettings) -> Result<Transport, Vec<Issue>> {
     let mut issues: Vec<Issue> = settings
         .enabled_transports
@@ -240,20 +275,33 @@ fn select_transport(settings: &CoordinationSettings) -> Result<Transport, Vec<Is
             reason: TRANSPORT_NOT_IMPLEMENTED,
         })
         .collect();
-    if settings.enabled_transports.contains(&WEBTUNNEL_PATH) {
-        if settings.preferred.as_deref() == Some(WEBTUNNEL_PREFERRED) && issues.is_empty() {
-            return Ok(Transport::WebTunnel);
-        }
-        if settings.preferred.as_deref() != Some(WEBTUNNEL_PREFERRED) {
-            issues.push(Issue {
-                subject: Subject::Transport(WEBTUNNEL_PATH),
-                kind: IssueKind::InvalidParameters,
-                reason: TRANSPORT_NOT_SELECTED,
-            });
-        }
+    if !issues.is_empty() {
+        return Err(issues);
     }
+    let tunnel_enabled = settings.enabled_transports.contains(&WEBTUNNEL_PATH);
+    let wants_tunnel = settings.preferred.as_deref() == Some(WEBTUNNEL_PREFERRED);
+    let transport = match settings.mode {
+        SelectionMode::Auto => Transport::Direct,
+        SelectionMode::Manual | SelectionMode::Prefer => {
+            if settings.preferred.is_none() {
+                issues.push(Issue {
+                    subject: Subject::Path("selection"),
+                    kind: IssueKind::InvalidParameters,
+                    reason: PREFERRED_REQUIRED,
+                });
+            }
+            // `preferred = "webtunnel"` without the transport enabled is a
+            // configuration error caught at load; here it plans direct
+            // rather than pretending a tunnel exists.
+            if wants_tunnel && tunnel_enabled {
+                Transport::WebTunnel
+            } else {
+                Transport::Direct
+            }
+        }
+    };
     if issues.is_empty() {
-        Ok(Transport::Direct)
+        Ok(transport)
     } else {
         Err(issues)
     }
@@ -345,6 +393,19 @@ pub(crate) fn build_with(
         None
     };
 
+    let fallback = if settings.mode == SelectionMode::Manual {
+        // Manual mode pins one path by configuration; the plan states that
+        // even if a caller passes an enabled fallback rule.
+        Fallback::Disabled
+    } else if settings.enabled_transports.contains(&WEBTUNNEL_PATH) {
+        if settings.fallback.enabled && settings.fallback.max_attempts > 0 {
+            Fallback::Bounded(settings.fallback.max_attempts)
+        } else {
+            Fallback::Disabled
+        }
+    } else {
+        Fallback::NoAlternative
+    };
     Ok(ExecutionPlan {
         transport,
         policy: settings.policy,
@@ -352,7 +413,7 @@ pub(crate) fn build_with(
         applied,
         dropped,
         segmentation,
-        fallback: Fallback::NoAlternative,
+        fallback,
     })
 }
 
@@ -438,6 +499,8 @@ mod tests {
             preferred: None,
             strategies,
             policy,
+            mode: SelectionMode::Auto,
+            fallback: FallbackRule::default(),
         }
     }
 
@@ -546,39 +609,60 @@ mod tests {
     }
 
     #[test]
-    fn an_enabled_transport_that_is_not_selected_refuses_the_plan() {
-        // WebTunnel exists in this build; enabling it without selecting it
-        // must refuse the plan under either policy, never fall back to TCP.
+    fn an_enabled_webtunnel_under_auto_is_a_pool_candidate_not_a_refusal() {
+        // Phase 9: `auto` selects among eligible registered paths, so an
+        // enabled webtunnel no longer refuses the plan. The plan's initial
+        // transport is the deterministic default, and fallback states that
+        // the tunnel is a bounded alternative — never a silent drop.
         for policy in [UnsupportedPolicy::Reject, UnsupportedPolicy::Degrade] {
             let mut s = settings(vec![seg()], policy);
             s.enabled_transports = vec![WEBTUNNEL_PATH];
-            let issues = ExecutionPlan::build(&s).unwrap_err();
-            assert_eq!(issues.len(), 1);
-            assert_eq!(issues[0].subject, Subject::Transport(WEBTUNNEL_PATH));
-            assert_eq!(issues[0].kind, IssueKind::InvalidParameters);
-            assert_eq!(issues[0].reason, TRANSPORT_NOT_SELECTED);
+            let plan = ExecutionPlan::build(&s).expect("auto plans with webtunnel enabled");
+            assert_eq!(plan.transport(), Transport::Direct);
+            assert_eq!(plan.fallback(), Fallback::Bounded(2));
         }
     }
 
     #[test]
-    fn an_enabled_transport_that_is_not_selected_never_becomes_direct() {
-        // A preferred endpoint id with webtunnel enabled is refused, not
-        // silently downgraded to direct TCP.
+    fn manual_or_prefer_without_a_preferred_path_refuses_the_plan() {
+        // Defence in depth: configuration validation refuses this first,
+        // but the plan must not silently pick a path either.
+        for mode in [SelectionMode::Manual, SelectionMode::Prefer] {
+            let mut s = settings(vec![seg()], UnsupportedPolicy::Reject);
+            s.mode = mode;
+            s.enabled_transports = vec![WEBTUNNEL_PATH];
+            let issues = ExecutionPlan::build(&s).unwrap_err();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].kind, IssueKind::InvalidParameters);
+            assert_eq!(issues[0].reason, PREFERRED_REQUIRED);
+        }
+    }
+
+    #[test]
+    fn manual_pinned_to_direct_keeps_webtunnel_registered_but_states_no_fallback() {
+        // Manual mode pins direct TCP even with webtunnel enabled: the
+        // tunnel stays registered (the runtime pool lists it) but the plan
+        // states fallback is disabled, so nothing substitutes silently.
         let mut s = settings(vec![seg()], UnsupportedPolicy::Reject);
+        s.mode = SelectionMode::Manual;
         s.enabled_transports = vec![WEBTUNNEL_PATH];
         s.preferred = Some("endpoint-a".to_string());
-        assert!(ExecutionPlan::build(&s).is_err());
+        let plan = ExecutionPlan::build(&s).expect("manual plan");
+        assert_eq!(plan.transport(), Transport::Direct);
+        assert_eq!(plan.fallback(), Fallback::Disabled);
     }
 
     #[test]
     fn webtunnel_is_selected_only_when_preferred_names_it() {
         let mut s = settings(vec![seg()], UnsupportedPolicy::Reject);
+        s.mode = SelectionMode::Manual;
         s.enabled_transports = vec![WEBTUNNEL_PATH];
         s.preferred = Some(WEBTUNNEL_PREFERRED.to_string());
         let plan = ExecutionPlan::build(&s).unwrap();
         assert_eq!(plan.transport(), Transport::WebTunnel);
         assert_eq!(plan.connection_plan().transport, Transport::WebTunnel);
-        assert_eq!(plan.fallback(), Fallback::NoAlternative);
+        // Manual mode states its fallback decision explicitly.
+        assert_eq!(plan.fallback(), Fallback::Disabled);
         // Selection does not change strategy behaviour.
         assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
     }

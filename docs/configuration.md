@@ -43,9 +43,9 @@ coordinator (see below). Nothing is started, and nothing is silently ignored.
 | `inbound.socks5` | implemented: local SOCKS5 listener, loopback only |
 | `outbound` | implemented: direct TCP connect timeout |
 | `diagnostics` | implemented (`max_events`); `upload` is fixed to `never` |
-| `endpoints` | validated only; not used by the direct engine |
-| `health` | validated only (probing is later) |
-| `selection` | validated only (selection is later) |
+| `endpoints` | probe targets for the health engine (never selectable, never printed) |
+| `health` | probe bounds and failure thresholds used by the health engine under `run` |
+| `selection` | selection mode, anti-flapping bounds, and bounded fallback (used under `run`) |
 | `paths` | validated only (reserved) |
 | `transports.webtunnel` | implemented: in-process WebSocket-over-TLS bridge; runs only when selected with `selection.preferred = "webtunnel"`; enabled but not selected refuses with exit 3 |
 | `transports.snowflake` | validated only; enabling it makes `run` and `check` exit 4 |
@@ -118,7 +118,7 @@ What the listener accepts is described in
 one destination. Phase 2 connects directly over TCP. See
 [Outbound behaviour](#outbound-behaviour).
 
-### `[health]` (validated only)
+### `[health]`
 
 | Key | Type | Default | Range |
 |---|---|---|---|
@@ -129,7 +129,20 @@ one destination. Phase 2 connects directly over TCP. See
 | `cooldown_secs` | integer | `30` | 0 to 3600 |
 
 Conflict: `connect_timeout_ms` must be less than `probe_interval_secs * 1000`.
-These values are not used in Phase 2. Health probing is not implemented.
+
+These values drive the health engine under `run`:
+
+- `connect_timeout_ms` bounds each probe (transport and endpoint) and each
+  connection attempt.
+- `probe_interval_secs` is the minimum time between probe rounds for one path.
+  Probes run inline when a connection is planned, never on background threads.
+- `max_concurrent_probes` bounds simultaneous probe rounds.
+- `failure_threshold` consecutive failures (on one health dimension) move a
+  path to `unhealthy` and start a cooldown of `cooldown_secs`.
+
+Probes only target what configuration names: the configured `[[endpoints]]`
+and the enabled transports. There is no built-in public health-check URL, and
+`check` never probes — probing happens only while `run` is serving.
 
 ### `[paths]` (reserved)
 
@@ -148,30 +161,52 @@ An array of directly configured destinations. At most 64 entries.
 | `port` | integer | no | `443` | 1 to 65535 |
 | `tls` | boolean | no | `true` | whether TLS is expected |
 
-Endpoints are validated but **not used** by the Phase 2 direct engine: SOCKS5
-clients name their own destinations. Host values are never printed by status,
-check, or diagnostics output.
+Endpoints are **probe targets**, not selectable paths. SOCKS5 clients still
+name their own destinations; an endpoint gives the health engine a
+configuration-known destination to test reachability through each path.
+Probe results are recorded on the probed path's endpoint-health dimension and
+never appear in status, check, or diagnostics output — host values are not
+printed anywhere.
 
-### `[selection]` (validated only)
+### `[selection]`
+
+Path selection, anti-flapping bounds, and bounded adaptive fallback.
 
 | Key | Type | Default | Allowed |
 |---|---|---|---|
 | `mode` | string | `"auto"` | `auto`, `manual`, `prefer` |
-| `preferred` | string | unset | an endpoint `id`, or an enabled transport name |
+| `preferred` | string | unset | `"direct"`, an enabled transport name, or an endpoint `id` |
 | `fallback_enabled` | boolean | `true` | |
 | `unsupported_combination` | string | `"reject"` | `reject`, `degrade` |
+| `min_dwell_secs` | integer | `30` | 0 to 3600 |
+| `hysteresis_points` | integer | `10` | 0 to 100 |
+| `max_fallback_attempts` | integer | `2` | 1 to 8 |
+| `fallback_backoff_ms` | integer | `250` | 0 to 60000 |
 
-`fallback_enabled` is validated and has no effect in this build. No fallback runs,
-and `status` says so. `fallback_enabled = true` does not turn on any alternative
-path.
+Semantics (implemented; see `docs/adr/0007`):
 
-Intended semantics, for a later phase:
+- `auto`: choose among eligible paths by measurable health. Eligible means
+  registered, enabled, and not cooling down. Ties break deterministically
+  (lower median latency, then direct before webtunnel). Missing measurements
+  are `unknown`, never excellent.
+- `manual`: use only `preferred`, never a substitute. An ineligible pinned
+  path fails the connection with a stated reason. Requires
+  `fallback_enabled = false`.
+- `prefer`: try `preferred` first; fall back to another eligible path only
+  when the preferred one is ineligible (cooling down, disabled, or failing),
+  with the reason stated. Returns to the preferred path once it is eligible.
+- `min_dwell_secs`: a healthy incumbent path is kept for at least this long
+  before a voluntary switch. Failures and cooldowns ignore it.
+- `hysteresis_points`: a challenger must beat the incumbent's health score by
+  this many points before a switch. Equal states never switch; latency only
+  breaks ties.
+- `max_fallback_attempts` / `fallback_backoff_ms`: at most this many **extra**
+  connection attempts per connection, separated by this delay. The same delay
+  sets the short window in which a just-failed path is demoted out of
+  `auto`/`prefer` candidates (twice the delay). Coordination refusals are
+  never retried.
 
-- `auto`: choose among eligible paths by measured health.
-- `manual`: use only `preferred`. Requires `fallback_enabled = false`.
-- `prefer`: try `preferred` first, then other eligible paths.
-
-Conflicts:
+Conflicts (refused with an actionable error):
 
 - `preferred` with `mode = "auto"`.
 - `manual` or `prefer` without `preferred`.
@@ -189,10 +224,13 @@ An in-process WebSocket-over-TLS bridge; there is no external executable.
 | `wss_url` | string | unset | `wss://` URL: host (name or IP), optional port, path and query. **Required when `enabled = true`**; validated whenever it is present, even while disabled. |
 | `ca_file` | string | unset | absolute path to extra CA certificates in PEM form. Optional; when set, it must contain at least one parseable certificate. |
 
-The coordinator selects this transport only when `selection.preferred = "webtunnel"`.
-Enabling it without selecting it refuses the plan (`run` and `check` exit 3) and
-nothing starts; it never falls back silently to direct TCP. See `docs/adr/0004`
-and `docs/reports/phase-8-webtunnel-transport.md`.
+When enabled, this transport joins the selection pool: `auto` may pick it per
+connection by measured health, `prefer`/`manual` can pin it with
+`selection.preferred = "webtunnel"`, and `manual` never substitutes away from
+a pinned path. The plan still starts on the deterministic default (direct TCP)
+and states the bounded fallback rule. Snowflake remains refused. See
+`docs/adr/0004`, `docs/adr/0007`, and
+`docs/reports/phase-8-webtunnel-transport.md`.
 
 ### `[transports.snowflake]`
 

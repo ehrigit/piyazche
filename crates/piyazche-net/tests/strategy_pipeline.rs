@@ -13,7 +13,8 @@ use std::time::Duration;
 use common::*;
 use piyazche_net::coordination::StrategyRequest;
 use piyazche_net::coordination::{
-    CoordinationSettings, ExecutionPlan, IssueKind, Subject, UnsupportedPolicy,
+    CoordinationSettings, ExecutionPlan, FallbackRule, IssueKind, SelectionMode, Subject,
+    UnsupportedPolicy,
 };
 use piyazche_net::strategy::segmentation::SegmentationSettings;
 use piyazche_net::{Event, StrategyId};
@@ -47,6 +48,8 @@ fn segmentation_plan(size: u32, delay_ms: u32) -> ExecutionPlan {
             SegmentationSettings::new(size, delay_ms).unwrap(),
         )],
         policy: UnsupportedPolicy::Reject,
+        mode: SelectionMode::Auto,
+        fallback: FallbackRule::default(),
     })
     .expect("segmentation plan")
 }
@@ -183,6 +186,8 @@ fn sni_under_reject_is_refused_before_any_connection_is_opened() {
         preferred: None,
         strategies: vec![StrategyRequest::Sni],
         policy: UnsupportedPolicy::Reject,
+        mode: SelectionMode::Auto,
+        fallback: FallbackRule::default(),
     })
     .expect_err("SNI must be refused");
     assert_eq!(issues[0].subject, Subject::Strategy(StrategyId::Sni));
@@ -195,6 +200,8 @@ fn sni_under_reject_is_refused_before_any_connection_is_opened() {
         preferred: None,
         strategies: vec![StrategyRequest::Sni],
         policy: UnsupportedPolicy::Degrade,
+        mode: SelectionMode::Auto,
+        fallback: FallbackRule::default(),
     })
     .expect("degrade plan");
     let harness = Harness::start_with_plan(plan);

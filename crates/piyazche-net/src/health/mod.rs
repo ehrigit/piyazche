@@ -1,11 +1,25 @@
-//! Basic local checks for the `check` command.
+//! Local checks, path health evaluation, and bounded probes.
 //!
-//! These checks never contact external hosts. They verify that the configured
-//! loopback listener can bind, then release it immediately. Endpoint probing,
-//! health scoring, and path selection are not implemented.
+//! [`check_listener`] never contacts external hosts: it verifies that the
+//! configured loopback listener can bind, then releases it immediately, and
+//! `check` uses only that. [`engine`] holds the two-dimensional health
+//! model (transport vs endpoint) and [`probe`] performs the real, bounded
+//! probes that feed it under `run`. Path selection lives in
+//! [`crate::selection`].
+
+pub mod engine;
+pub mod probe;
 
 use std::io;
 use std::net::{SocketAddr, TcpListener};
+
+pub use engine::{
+    Dimension, DimensionState, FailureKind, HealthSettings, HealthSnapshot, HealthState,
+    Observation, LATENCY_SAMPLES,
+};
+pub use probe::{
+    kind_of, EndpointTarget, ProbeOutcome, ProbeRequest, ProbeRunner, SystemProbeRunner,
+};
 
 /// Result of a local listener bind check.
 #[derive(Debug, Clone, PartialEq, Eq)]

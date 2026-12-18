@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use piyazche_net::coordination::{
     ConnectionContext, ConnectionPlan, Coordination, CoordinationError, CoordinationSettings,
-    Coordinator, ExecutionPlan, StrategyRequest, UnsupportedPolicy,
+    Coordinator, ExecutionPlan, FallbackRule, SelectionMode, StrategyRequest, UnsupportedPolicy,
 };
 use piyazche_net::strategy::segmentation::{SegmentationSettings, SkipReason};
 use piyazche_net::{EndReason, Event, HandshakeFailure, StrategyId};
@@ -66,6 +66,8 @@ fn segmentation_plan(size: u32, delay_ms: u32) -> ExecutionPlan {
             SegmentationSettings::new(size, delay_ms).unwrap(),
         )],
         policy: UnsupportedPolicy::Reject,
+        mode: SelectionMode::Auto,
+        fallback: FallbackRule::default(),
     })
     .expect("segmentation plan")
 }

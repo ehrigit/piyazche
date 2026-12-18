@@ -6,13 +6,13 @@
 //! a circumvention mechanism) and the [`webtunnel`] bridge, which the
 //! coordinator must select explicitly.
 
-mod engine;
+pub(crate) mod engine;
 mod relay;
 pub mod webtunnel;
 
 use std::net::IpAddr;
 
-pub use engine::{ConnectFailure, Connected, OutboundEngine};
+pub use engine::{ConnectFailure, Connected, ConnectionObserver, OutboundEngine, RetryPolicy};
 pub use relay::{relay, FirstFlightSpec, RelayOutcome};
 pub use webtunnel::{WebTunnelError, WebTunnelSettings};
 

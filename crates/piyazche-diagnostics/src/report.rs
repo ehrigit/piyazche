@@ -178,7 +178,7 @@ impl DiagnosticReport {
         }
         if let Some(selection) = &self.selection {
             lines.push(format!(
-                "selection: mode={} fallback={} unsupported_combination={} (validated only; no fallback runs in this build)",
+                "selection: mode={} fallback={} unsupported_combination={}",
                 selection.mode,
                 if selection.fallback_enabled {
                     "enabled"

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const NOT_IMPLEMENTED: i32 = 4;
-const CONFIG: i32 = 3;
 const OK: i32 = 0;
 
 fn scratch(name: &str, contents: &str) -> PathBuf {
@@ -95,19 +94,23 @@ fn an_unimplemented_transport_is_refused_even_under_degrade() {
 }
 
 #[test]
-fn webtunnel_enabled_but_not_selected_is_refused_as_a_configuration_problem() {
-    // The bridge exists in this build; enabling it without selecting it is
-    // a configuration conflict, never a silent fallback to direct TCP.
+fn webtunnel_enabled_but_unselected_under_auto_plans_direct_with_bounded_fallback() {
+    // Phase 9: enabling the bridge without pinning it is no longer a
+    // configuration conflict — `auto` puts it in the selection pool. The
+    // plan still starts on the deterministic default (direct TCP) and now
+    // states the bounded fallback rule instead of claiming there is no
+    // alternative transport in this build.
     let path = scratch(
         "webtunnel-unselected",
         "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/\"\n",
     );
     let output = piyazche(&["check", "--config", path.to_str().unwrap()]);
-    assert_eq!(code(&output), CONFIG, "{}", stdout(&output));
+    assert_eq!(code(&output), OK, "{}", stdout(&output));
     let text = stdout(&output);
-    assert!(text.contains("transports.webtunnel"), "{text}");
-    assert!(text.contains("not selected"), "{text}");
-    assert!(text.contains("invalid configuration"), "{text}");
+    assert!(text.contains("transport direct_tcp"), "{text}");
+    assert!(text.contains("plan ready"), "{text}");
+    assert!(text.contains("fallback"), "{text}");
+    assert!(!text.contains("none (no alternative transport"), "{text}");
 }
 
 #[test]

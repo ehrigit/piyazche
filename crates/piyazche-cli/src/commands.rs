@@ -20,12 +20,16 @@ use piyazche_diagnostics::{
     Platform, SelectionSummary,
 };
 use piyazche_net::coordination::{
-    CoordinationSettings, Coordinator, ExecutionPlan, Issue, IssueKind, StrategyRequest,
-    StrategyState, Subject, Transport, UnsupportedPolicy,
+    Coordination, CoordinationSettings, ExecutionPlan, FallbackRule, Issue, IssueKind,
+    SelectionMode, StrategyRequest, StrategyState, Subject, UnsupportedPolicy,
 };
-use piyazche_net::health::{self, ListenerCheck};
+use piyazche_net::health::{
+    self, EndpointTarget, HealthSettings, ListenerCheck, SystemProbeRunner,
+};
 use piyazche_net::inbound::{ServerConfig, Socks5Server};
-use piyazche_net::outbound::{OutboundEngine, WebTunnelSettings};
+use piyazche_net::outbound::{ConnectionObserver, OutboundEngine, RetryPolicy, WebTunnelSettings};
+use piyazche_net::paths::PathId;
+use piyazche_net::selection::{PathRuntime, PathRuntimeConfig, SelectionPolicy, SystemClock};
 use piyazche_net::strategy::segmentation::SegmentationSettings;
 use piyazche_net::{EndReason, Event, Shutdown, StrategyId};
 
@@ -37,11 +41,12 @@ const DEFAULT_EVENT_CAPACITY: usize = 256;
 /// Limitations that every report and status output states explicitly.
 pub(crate) const LIMITATIONS: &[&str] = &[
     "This build: local SOCKS5 listener (CONNECT, no authentication, loopback only) with direct TCP outbound.",
-    "Direct TCP is not circumvention. Path selection and health probing are not implemented.",
+    "Direct TCP is not circumvention. Path selection runs under `run` with manual, prefer, and auto policies; `status` shows a dry-run decision.",
     "WebTunnel is an in-process WebSocket-over-TLS bridge selected with selection.preferred = \"webtunnel\"; it signals the destination in the Upgrade Host header and is not the external WebTunnel executable adapter.",
     "The Snowflake transport is not implemented; enabling it is refused, never simulated.",
     "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
-    "Endpoint health probing is not implemented; check bind-tests the local listener only.",
+    "Health probes run only under `run`, bounded by health.connect_timeout_ms; `check` bind-tests the local listener only and never probes.",
+    "Adaptive fallback happens only before application data flows; there is no mid-stream path migration once a relay starts.",
     "Only Linux x86_64 is a verified target; Linux aarch64 and Termux are not verified.",
     "Diagnostics stay local; nothing is uploaded.",
 ];
@@ -159,6 +164,82 @@ fn selection_summary(config: &Config) -> SelectionSummary {
     }
 }
 
+/// Maps validated configuration to the networking-side selection policy.
+/// Endpoint ids resolve to the direct path: an endpoint is a directly
+/// configured destination, reached over direct TCP.
+fn selection_policy(config: &Config) -> SelectionPolicy {
+    let mode = match config.selection.mode {
+        piyazche_config::SelectionMode::Auto => SelectionMode::Auto,
+        piyazche_config::SelectionMode::Manual => SelectionMode::Manual,
+        piyazche_config::SelectionMode::Prefer => SelectionMode::Prefer,
+    };
+    let preferred = config.selection.preferred.as_deref().and_then(|name| {
+        if name == "direct" {
+            Some(PathId::Direct)
+        } else if name == "webtunnel" {
+            Some(PathId::WebTunnel)
+        } else if config.endpoints.iter().any(|endpoint| endpoint.id == name) {
+            Some(PathId::Direct)
+        } else {
+            None
+        }
+    });
+    SelectionPolicy {
+        mode,
+        preferred,
+        min_dwell: Duration::from_secs(u64::from(config.selection.min_dwell_secs)),
+        hysteresis_points: i32::try_from(config.selection.hysteresis_points).unwrap_or(i32::MAX),
+        fallback: FallbackRule {
+            enabled: config.selection.fallback_enabled,
+            max_attempts: config.selection.max_fallback_attempts,
+            backoff: Duration::from_millis(u64::from(config.selection.fallback_backoff_ms)),
+        },
+    }
+}
+
+/// Maps `[health]` to the health engine's settings.
+fn health_settings(config: &Config) -> HealthSettings {
+    HealthSettings {
+        connect_timeout_ms: config.health.connect_timeout_ms,
+        probe_interval_secs: config.health.probe_interval_secs,
+        max_concurrent_probes: config.health.max_concurrent_probes,
+        failure_threshold: config.health.failure_threshold,
+        cooldown_secs: config.health.cooldown_secs,
+    }
+}
+
+/// Configured endpoints as probe targets. Hosts stay inside the probe
+/// runner; they never appear in diagnostics.
+fn endpoint_targets(config: &Config) -> Vec<EndpointTarget> {
+    config
+        .endpoints
+        .iter()
+        .map(|endpoint| EndpointTarget {
+            id: endpoint.id.clone(),
+            host: endpoint.host.clone(),
+            port: endpoint.port,
+            tls: endpoint.tls,
+        })
+        .collect()
+}
+
+/// A selection decision computed without sockets or probes, for `status`
+/// and `check` output. Uses the same rules `run` applies at runtime.
+fn dry_run_decision(config: &Config) -> String {
+    match PathRuntime::new(PathRuntimeConfig {
+        webtunnel_enabled: config.transports.webtunnel.enabled,
+        endpoints: endpoint_targets(config),
+        policy: selection_policy(config),
+        health: health_settings(config),
+        segmentation: None,
+        runner: None,
+        clock: Arc::new(SystemClock),
+    }) {
+        Ok(runtime) => runtime.explain(),
+        Err(_) => "path registry could not be built".to_string(),
+    }
+}
+
 /// Builds the coordination plan from configuration. This is the single place
 /// where enabled modules are turned into requests, so `check`, `status`, and
 /// `run` always agree.
@@ -205,11 +286,22 @@ fn coordination_settings(config: &Config) -> Result<CoordinationSettings, Vec<Is
         piyazche_config::UnsupportedCombination::Reject => UnsupportedPolicy::Reject,
         piyazche_config::UnsupportedCombination::Degrade => UnsupportedPolicy::Degrade,
     };
+    let mode = match config.selection.mode {
+        piyazche_config::SelectionMode::Auto => SelectionMode::Auto,
+        piyazche_config::SelectionMode::Manual => SelectionMode::Manual,
+        piyazche_config::SelectionMode::Prefer => SelectionMode::Prefer,
+    };
     Ok(CoordinationSettings {
         enabled_transports: transports,
         preferred: config.selection.preferred.clone(),
         strategies,
         policy,
+        mode,
+        fallback: FallbackRule {
+            enabled: config.selection.fallback_enabled,
+            max_attempts: config.selection.max_fallback_attempts,
+            backoff: Duration::from_millis(u64::from(config.selection.fallback_backoff_ms)),
+        },
     })
 }
 
@@ -224,7 +316,7 @@ fn coordination_lines(plan: &Result<ExecutionPlan, Vec<Issue>>) -> Vec<String> {
                 "coordination: plan ready (transport {}, policy {}, fallback {})",
                 plan.transport().name(),
                 plan.policy().as_str(),
-                "none (no alternative transport in this build)"
+                plan.fallback().describe()
             ));
             for id in StrategyId::ORDER {
                 let state = match plan.state_of(id) {
@@ -250,6 +342,7 @@ fn issue_text(issue: &Issue) -> String {
     let subject = match issue.subject {
         Subject::Transport(path) => path.to_string(),
         Subject::Strategy(id) => id.config_path().to_string(),
+        Subject::Path(path) => path.to_string(),
     };
     format!("{subject} [{}]: {}", issue.kind.as_str(), issue.reason)
 }
@@ -439,7 +532,7 @@ fn status<O: Write, E: Write>(
             write_line(
                 out,
                 &format!(
-                    "selection: mode={} fallback={} unsupported_combination={} (selection is validated only; no fallback runs in this build)",
+                    "selection: mode={} fallback={} unsupported_combination={}",
                     selection.mode,
                     if selection.fallback_enabled {
                         "enabled"
@@ -448,6 +541,10 @@ fn status<O: Write, E: Write>(
                     },
                     selection.unsupported_combination
                 ),
+            );
+            write_line(
+                out,
+                &format!("selection decision: {}", dry_run_decision(config)),
             );
             write_line(
                 out,
@@ -502,6 +599,7 @@ fn status<O: Write, E: Write>(
                             "unsupported_combination",
                             Json::Str(selection.unsupported_combination),
                         ),
+                        ("decision", Json::Str(dry_run_decision(config))),
                     ]),
                 ),
                 (
@@ -694,7 +792,7 @@ fn check<O: Write, E: Write>(
             write_line(out, &format!("inbound.socks5 listener: {listener_text}"));
             write_line(
                 out,
-                "endpoint connectivity checks: not implemented yet; no external requests are made",
+                "endpoint connectivity checks: not run by check; health probes run under `run`, and this command makes no external requests",
             );
             write_line(out, &format!("result: {result}"));
         }
@@ -783,7 +881,7 @@ fn emit_plan<E: Write>(plan: &ExecutionPlan, sink: &mut EventSink<E>) {
             ("policy", plan.policy().as_str()),
             ("applied", &plan.applied().len().to_string()),
             ("dropped", &dropped_strategy_count(plan).to_string()),
-            ("fallback", "none_available"),
+            ("fallback", &plan.fallback().describe()),
         ],
     );
     for &id in plan.requested() {
@@ -823,7 +921,7 @@ fn dropped_strategy_count(plan: &ExecutionPlan) -> usize {
         .iter()
         .filter_map(|issue| match issue.subject {
             Subject::Strategy(id) => Some(id),
-            Subject::Transport(_) => None,
+            Subject::Transport(_) | Subject::Path(_) => None,
         })
         .collect();
     ids.sort();
@@ -857,6 +955,7 @@ fn emit_plan_issues<E: Write>(issues: &[Issue], sink: &mut EventSink<E>) {
                 let strategy = match issue.subject {
                     Subject::Strategy(id) => id.name(),
                     Subject::Transport(_) => "transport",
+                    Subject::Path(path) => path,
                 };
                 sink.emit(
                     LogLevel::Warn,
@@ -883,40 +982,77 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
         handshake_timeout: Duration::from_millis(u64::from(s.handshake_timeout_ms)),
         idle_timeout: Duration::from_secs(u64::from(s.idle_timeout_secs)),
     };
-    let engine = {
-        let base = OutboundEngine::new(
-            Arc::new(Coordinator::new(plan.clone())),
-            Duration::from_millis(u64::from(config.outbound.connect_timeout_ms)),
-        );
-        match plan.transport() {
-            Transport::Direct => base,
-            Transport::WebTunnel => {
-                // The plan selected the tunnel, so configuration guaranteed
-                // `wss_url`. Trust material is loaded here, before the
-                // listener binds: a tunnel that cannot verify its server
-                // never starts.
-                let Some(url) = config.transports.webtunnel.wss_url.as_deref() else {
-                    sink.emit(LogLevel::Error, "config.webtunnel_incomplete", &[]);
-                    write_line(
-                        sink.writer(),
-                        "piyazche: webtunnel is selected but wss_url is missing",
-                    );
-                    return ErrorCategory::Config.exit_code();
-                };
-                match WebTunnelSettings::new(url, config.transports.webtunnel.ca_file.as_deref()) {
-                    Ok(settings) => base.with_webtunnel(settings),
-                    Err(error) => {
-                        sink.emit(LogLevel::Error, "config.webtunnel_unusable", &[]);
-                        write_line(
-                            sink.writer(),
-                            &format!("piyazche: webtunnel configuration cannot be used: {error}"),
-                        );
-                        return ErrorCategory::Config.exit_code();
-                    }
-                }
+    // Trust material loads here, before the listener binds: a tunnel that
+    // cannot verify its server never starts. Configuration validation has
+    // already required `wss_url` whenever the transport is enabled.
+    let policy = selection_policy(config);
+    let webtunnel_settings = if config.transports.webtunnel.enabled {
+        let Some(url) = config.transports.webtunnel.wss_url.as_deref() else {
+            sink.emit(LogLevel::Error, "config.webtunnel_incomplete", &[]);
+            write_line(
+                sink.writer(),
+                "piyazche: webtunnel is enabled but wss_url is missing",
+            );
+            return ErrorCategory::Config.exit_code();
+        };
+        match WebTunnelSettings::new(url, config.transports.webtunnel.ca_file.as_deref()) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                sink.emit(LogLevel::Error, "config.webtunnel_unusable", &[]);
+                write_line(
+                    sink.writer(),
+                    &format!("piyazche: webtunnel configuration cannot be used: {error}"),
+                );
+                return ErrorCategory::Config.exit_code();
             }
         }
+    } else {
+        None
     };
+
+    // The path runtime owns the registry, health engine, and selector for
+    // the whole run. The engine consults it per attempt and reports every
+    // dial outcome back to it.
+    let health = health_settings(config);
+    let runner = SystemProbeRunner::new(
+        webtunnel_settings.clone(),
+        endpoint_targets(config),
+        config.transports.webtunnel.ca_file.clone(),
+        health.probe_timeout(),
+    );
+    let runtime = match PathRuntime::new(PathRuntimeConfig {
+        webtunnel_enabled: config.transports.webtunnel.enabled,
+        endpoints: endpoint_targets(config),
+        policy: policy.clone(),
+        health,
+        segmentation: plan.segmentation(),
+        runner: Some(Arc::new(runner)),
+        clock: Arc::new(SystemClock),
+    }) {
+        Ok(runtime) => Arc::new(runtime),
+        Err(error) => {
+            sink.emit(LogLevel::Error, "paths.registry_failed", &[]);
+            write_line(
+                sink.writer(),
+                &format!("piyazche: path registry cannot be built: {error}"),
+            );
+            return ErrorCategory::Internal.exit_code();
+        }
+    };
+    let mut engine = OutboundEngine::new(
+        Arc::clone(&runtime) as Arc<dyn Coordination>,
+        Duration::from_millis(u64::from(config.outbound.connect_timeout_ms)),
+    )
+    .with_observer(Arc::clone(&runtime) as Arc<dyn ConnectionObserver>);
+    if let Some(settings) = webtunnel_settings {
+        engine = engine.with_webtunnel(settings);
+    }
+    if policy.fallback.enabled {
+        engine = engine.with_retry(RetryPolicy {
+            max_attempts: policy.fallback.max_attempts,
+            backoff: policy.fallback.backoff,
+        });
+    }
 
     let server = match Socks5Server::bind(server_config, engine) {
         Ok(server) => server,
@@ -965,6 +1101,22 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
     }
 
     let summary = server.serve(&shutdown, |event| record(event, sink));
+    // Every selection decision made during the run, drained from the
+    // bounded log into diagnostics. Reasons are fixed text; nothing here
+    // can carry a destination, URL, or payload.
+    for decision in runtime.take_decisions() {
+        let switched = if decision.switched { "true" } else { "false" };
+        sink.emit(
+            LogLevel::Info,
+            "path.selected",
+            &[
+                ("connection", &decision.connection.to_string()),
+                ("path", decision.path.as_str()),
+                ("reason", decision.reason),
+                ("switched", switched),
+            ],
+        );
+    }
     write_line(
         out,
         &format!(

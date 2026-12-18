@@ -29,17 +29,25 @@ pub const DEFAULT_RESOLVER_LIMIT: usize = 64;
 /// thread finishes, which can be after the connection that started it has
 /// already given up.
 #[derive(Debug)]
-struct ResolverGate {
+pub(crate) struct ResolverGate {
     limit: usize,
     in_flight: AtomicUsize,
 }
 
 /// One lookup in flight. Dropping it releases its slot.
 #[derive(Debug)]
-struct Permit(Arc<ResolverGate>);
+pub(crate) struct Permit(Arc<ResolverGate>);
 
 impl ResolverGate {
-    fn try_acquire(gate: &Arc<Self>) -> Option<Permit> {
+    /// Shared gate with `limit` permits, for the engine and probe runner.
+    pub(crate) fn shared(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit: limit.max(1),
+            in_flight: AtomicUsize::new(0),
+        })
+    }
+
+    pub(crate) fn try_acquire(gate: &Arc<Self>) -> Option<Permit> {
         let mut current = gate.in_flight.load(Ordering::SeqCst);
         loop {
             if current >= gate.limit {
@@ -108,14 +116,49 @@ pub struct Connected {
     pub plan: ConnectionPlan,
 }
 
+/// Receives the outcome of every dial attempt. The path runtime uses it to
+/// record health observations and commit the selected path; it is called
+/// after the attempt, never while a socket operation is in flight.
+pub trait ConnectionObserver: Send + Sync {
+    /// The connection succeeded on `transport` after `elapsed`.
+    fn connected(&self, transport: Transport, elapsed: Duration);
+    /// The dial on `transport` failed with `failure` after `elapsed`.
+    /// Coordination refusals are not dials and are not reported here.
+    fn failed(&self, transport: Transport, failure: &ConnectFailure, elapsed: Duration);
+}
+
+/// Bounded fallback between attempts of one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Most extra connection attempts after the first.
+    pub max_attempts: u32,
+    /// Delay between attempts.
+    pub backoff: Duration,
+}
+
+impl RetryPolicy {
+    /// Total wall-clock budget for one `connect` call under this policy:
+    /// every dial is bounded by the connect timeout, plus the backoffs.
+    pub fn budget(&self, connect_timeout: Duration) -> Duration {
+        let attempts = u64::from(self.max_attempts) + 1;
+        connect_timeout
+            .saturating_mul(u32::try_from(attempts).unwrap_or(u32::MAX))
+            .saturating_add(self.backoff.saturating_mul(self.max_attempts))
+    }
+}
+
 /// Opens outbound connections as the coordinator directs.
 pub struct OutboundEngine {
     coordination: Arc<dyn Coordination>,
     connect_timeout: Duration,
     resolver: Arc<ResolverGate>,
     /// Present whenever the configuration built it; required only when the
-    /// coordinator selects `Transport::WebTunnel`.
+    /// coordinator can select `Transport::WebTunnel`.
     webtunnel: Option<WebTunnelSettings>,
+    /// Outcome sink for health recording; absent in plain tests.
+    observer: Option<Arc<dyn ConnectionObserver>>,
+    /// Bounded fallback rule; absent means one attempt only.
+    retry: Option<RetryPolicy>,
 }
 
 impl OutboundEngine {
@@ -126,20 +169,16 @@ impl OutboundEngine {
         Self {
             coordination,
             connect_timeout,
-            resolver: Arc::new(ResolverGate {
-                limit: DEFAULT_RESOLVER_LIMIT,
-                in_flight: AtomicUsize::new(0),
-            }),
+            resolver: ResolverGate::shared(DEFAULT_RESOLVER_LIMIT),
             webtunnel: None,
+            observer: None,
+            retry: None,
         }
     }
 
     /// Sets the most name lookups that may be in flight. At least 1.
     pub fn with_resolver_limit(mut self, limit: usize) -> Self {
-        self.resolver = Arc::new(ResolverGate {
-            limit: limit.max(1),
-            in_flight: AtomicUsize::new(0),
-        });
+        self.resolver = ResolverGate::shared(limit);
         self
     }
 
@@ -150,21 +189,94 @@ impl OutboundEngine {
         self
     }
 
+    /// Reports every dial outcome to `observer`.
+    pub fn with_observer(mut self, observer: Arc<dyn ConnectionObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Enables bounded fallback between paths. Without it a connection
+    /// makes exactly one attempt, as before.
+    pub fn with_retry(mut self, retry: RetryPolicy) -> Self {
+        self.retry = Some(retry);
+        self
+    }
+
     /// Lookups currently in flight, for tests and diagnostics.
     pub fn resolver_in_flight(&self) -> usize {
         self.resolver.in_flight.load(Ordering::SeqCst)
     }
 
-    /// Plans and opens the connection for `context`. Coordination is consulted
-    /// first, so a refused plan opens no socket.
+    /// Plans and opens the connection for `context`. Coordination is
+    /// consulted first, so a refused plan opens no socket.
+    ///
+    /// With a retry policy, a failed dial is recorded, the plan is asked
+    /// again (the selector may now offer an eligible alternative), and the
+    /// dial repeats within the attempt and time budgets. Coordination
+    /// refusals are never retried: they are configuration or eligibility
+    /// problems, not transient transport failures. Fallback happens only
+    /// here, before any application byte exists — the SOCKS5 reply is
+    /// written after this returns — so no payload can be duplicated, and
+    /// there is no mid-stream migration once the relay starts.
     pub fn connect(&self, context: &ConnectionContext) -> Result<Connected, ConnectFailure> {
-        let plan = self
-            .coordination
-            .plan(context)
-            .map_err(ConnectFailure::Coordination)?;
-        let stream = match plan.transport {
+        let started = Instant::now();
+        let retry = self.retry;
+        let budget = retry.map(|policy| policy.budget(self.connect_timeout));
+        let mut attempts: u32 = 0;
+        loop {
+            let plan = self
+                .coordination
+                .plan(context)
+                .map_err(ConnectFailure::Coordination)?;
+            let attempt_started = Instant::now();
+            match self.dial(&plan, context) {
+                Ok(stream) => {
+                    if let Some(observer) = &self.observer {
+                        observer.connected(plan.transport, attempt_started.elapsed());
+                    }
+                    return Ok(Connected { stream, plan });
+                }
+                Err(failure) => {
+                    let elapsed = attempt_started.elapsed();
+                    if let Some(observer) = &self.observer {
+                        observer.failed(plan.transport, &failure, elapsed);
+                    }
+                    let Some(policy) = retry else {
+                        return Err(failure);
+                    };
+                    if matches!(failure, ConnectFailure::Coordination(_))
+                        || attempts >= policy.max_attempts
+                    {
+                        return Err(failure);
+                    }
+                    if let Some(budget) = budget {
+                        if started
+                            .elapsed()
+                            .saturating_add(policy.backoff)
+                            .saturating_add(self.connect_timeout)
+                            > budget
+                        {
+                            return Err(failure);
+                        }
+                    }
+                    attempts = attempts.saturating_add(1);
+                    if !policy.backoff.is_zero() {
+                        thread::sleep(policy.backoff);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One attempt: the plan's transport, exactly as before Phase 9.
+    fn dial(
+        &self,
+        plan: &ConnectionPlan,
+        context: &ConnectionContext,
+    ) -> Result<TcpStream, ConnectFailure> {
+        match plan.transport {
             Transport::Direct => {
-                connect_direct(&context.destination, self.connect_timeout, &self.resolver)?
+                connect_direct(&context.destination, self.connect_timeout, &self.resolver)
             }
             Transport::WebTunnel => {
                 // The whole sequence shares one deadline: resolution, TCP,
@@ -173,10 +285,9 @@ impl OutboundEngine {
                 let deadline = Instant::now() + self.connect_timeout;
                 let sock =
                     connect_direct(settings.endpoint(), self.connect_timeout, &self.resolver)?;
-                webtunnel::open(settings, sock, &context.destination, deadline)?
+                webtunnel::open(settings, sock, &context.destination, deadline)
             }
-        };
-        Ok(Connected { stream, plan })
+        }
     }
 }
 
@@ -210,7 +321,7 @@ fn connect_direct(
 /// `getaddrinfo` cannot be cancelled. If the timeout fires, the helper thread
 /// finishes on its own later and its result is discarded. This is the one
 /// place where a thread may outlive the request, and it is documented.
-fn resolve(
+pub(crate) fn resolve(
     name: &str,
     port: u16,
     timeout: Duration,
