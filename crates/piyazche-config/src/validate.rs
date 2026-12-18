@@ -38,6 +38,10 @@ pub(crate) mod limits {
     pub(crate) const SOCKS5_HANDSHAKE_MS: Bounds = Bounds::new(100, 60_000);
     pub(crate) const SOCKS5_IDLE_SECS: Bounds = Bounds::new(10, 3_600);
     pub(crate) const OUTBOUND_CONNECT_MS: Bounds = Bounds::new(100, 60_000);
+    pub(crate) const MIN_DWELL_SECS: Bounds = Bounds::new(0, 3_600);
+    pub(crate) const HYSTERESIS_POINTS: Bounds = Bounds::new(0, 100);
+    pub(crate) const FALLBACK_ATTEMPTS: Bounds = Bounds::new(1, 8);
+    pub(crate) const FALLBACK_BACKOFF_MS: Bounds = Bounds::new(0, 60_000);
 
     pub(crate) const MAX_ENDPOINTS: usize = 64;
     pub(crate) const MAX_ID_LEN: usize = 64;
@@ -449,6 +453,10 @@ fn resolve_preferred(
     transports: &Transports,
 ) -> Result<(), ConfigError> {
     let key = "selection.preferred";
+    if name == "direct" {
+        // The direct path is always registered; preferring it is valid.
+        return Ok(());
+    }
     let transport = match name {
         "webtunnel" => Some(transports.webtunnel.enabled),
         "snowflake" => Some(transports.snowflake.enabled),
@@ -498,5 +506,25 @@ fn validate_selection(
             "mode `manual` pins one path; set fallback_enabled = false",
         ));
     }
+    check_range(
+        "selection.min_dwell_secs",
+        selection.min_dwell_secs,
+        limits::MIN_DWELL_SECS,
+    )?;
+    check_range(
+        "selection.hysteresis_points",
+        selection.hysteresis_points,
+        limits::HYSTERESIS_POINTS,
+    )?;
+    check_range(
+        "selection.max_fallback_attempts",
+        selection.max_fallback_attempts,
+        limits::FALLBACK_ATTEMPTS,
+    )?;
+    check_range(
+        "selection.fallback_backoff_ms",
+        selection.fallback_backoff_ms,
+        limits::FALLBACK_BACKOFF_MS,
+    )?;
     Ok(())
 }

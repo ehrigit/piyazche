@@ -41,6 +41,8 @@ fn webtunnel_plan() -> ExecutionPlan {
         preferred: Some("webtunnel".to_string()),
         strategies: Vec::new(),
         policy: piyazche_net::coordination::UnsupportedPolicy::Reject,
+        mode: piyazche_net::coordination::SelectionMode::Manual,
+        fallback: piyazche_net::coordination::FallbackRule::default(),
     })
     .expect("webtunnel plan")
 }
@@ -551,4 +553,114 @@ fn webtunnel_settings_reject_unusable_trust_material() {
         "ws:// URL: {:?}",
         plaintext.as_ref().err()
     );
+}
+
+#[test]
+fn webtunnel_is_selected_through_the_path_runtime_end_to_end() {
+    // Phase 9: the selector (not a pre-picked plan) chooses webtunnel for
+    // this connection, the engine dials the tunnel, and the registry
+    // records the outcome on both health dimensions.
+    use piyazche_net::coordination::{Coordination, FallbackRule, SelectionMode};
+    use piyazche_net::health::HealthSettings;
+    use piyazche_net::inbound::Socks5Server;
+    use piyazche_net::outbound::{ConnectionObserver, OutboundEngine};
+    use piyazche_net::paths::PathId;
+    use piyazche_net::selection::{PathRuntime, PathRuntimeConfig, SelectionPolicy, SystemClock};
+    use piyazche_net::Shutdown as NetShutdown;
+    use std::net::SocketAddr;
+
+    let tunnel = start_tunnel(TunnelMode::Echo);
+    let settings = settings_for(tunnel.port, &fixture("test-ca.pem"));
+    let runtime = Arc::new(
+        PathRuntime::new(PathRuntimeConfig {
+            webtunnel_enabled: true,
+            endpoints: Vec::new(),
+            policy: SelectionPolicy {
+                mode: SelectionMode::Manual,
+                preferred: Some(PathId::WebTunnel),
+                min_dwell: Duration::ZERO,
+                hysteresis_points: 10,
+                fallback: FallbackRule {
+                    enabled: false,
+                    max_attempts: 0,
+                    backoff: Duration::ZERO,
+                },
+            },
+            health: HealthSettings {
+                connect_timeout_ms: 5_000,
+                probe_interval_secs: 3_600,
+                max_concurrent_probes: 2,
+                failure_threshold: 3,
+                cooldown_secs: 30,
+            },
+            segmentation: None,
+            runner: None,
+            clock: Arc::new(SystemClock),
+        })
+        .expect("path runtime"),
+    );
+    let engine = OutboundEngine::new(
+        Arc::clone(&runtime) as Arc<dyn Coordination>,
+        Duration::from_secs(5),
+    )
+    .with_webtunnel(settings)
+    .with_observer(Arc::clone(&runtime) as Arc<dyn ConnectionObserver>);
+    let config = piyazche_net::inbound::ServerConfig {
+        listen: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        max_connections: 16,
+        handshake_timeout: Duration::from_secs(5),
+        idle_timeout: Duration::from_secs(30),
+    };
+    let server = Socks5Server::bind(config, engine).expect("start SOCKS5 server");
+    let addr = server.local_addr().expect("listener address");
+    let shutdown = NetShutdown::new();
+    let flag = shutdown.clone();
+    let (sender, events) = mpsc::channel();
+    let join = thread::spawn(move || {
+        server.serve(&flag, move |event| {
+            let _ = sender.send(event);
+        })
+    });
+
+    let mut client = TcpStream::connect(addr).expect("connect to SOCKS5");
+    client
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .expect("client read timeout");
+    greet(&mut client);
+    let request = request(&mut client, CONNECT, &domain(TARGET_HOST), TARGET_PORT);
+    assert_eq!(request.code, 0x00, "manual pin selects the tunnel");
+    let payload = b"runtime-selected-tunnel";
+    client.write_all(payload).expect("send payload");
+    let mut back = vec![0u8; payload.len()];
+    client.read_exact(&mut back).expect("read echo");
+    assert_eq!(&back, payload);
+
+    // The decision and the health evidence landed in the registry.
+    let records = runtime.take_decisions();
+    assert!(
+        records
+            .iter()
+            .any(|record| record.path == PathId::WebTunnel),
+        "the decision must name the tunnel: {records:?}"
+    );
+    let paths = runtime.paths();
+    let (_, enabled, transport) = paths
+        .iter()
+        .find(|(id, _, _)| *id == PathId::WebTunnel)
+        .expect("webtunnel registered");
+    assert!(*enabled);
+    assert_eq!(transport.state, piyazche_net::health::HealthState::Healthy);
+    let endpoint = runtime.endpoint_state(PathId::WebTunnel);
+    assert_eq!(endpoint.state, piyazche_net::health::HealthState::Healthy);
+
+    drop(client);
+    tunnel
+        .closed
+        .recv_timeout(IO_TIMEOUT)
+        .expect("tunnel server must finish after the client closes");
+    shutdown.request();
+    let summary = join.join().expect("serve did not panic");
+    let collected: Vec<Event> = events.try_iter().collect();
+    assert_all_closed(&collected);
+    assert_ledger_balanced(&summary);
 }

@@ -105,14 +105,29 @@ pub struct Endpoint {
     pub tls: bool,
 }
 
-/// `[selection]`. Reserved for the Phase 2 selector; validated now.
+/// `[selection]`. Drives the path registry, health-aware selection, and
+/// bounded adaptive fallback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub mode: SelectionMode,
-    /// Pinned or preferred path: an endpoint id, `webtunnel`, or `snowflake`.
+    /// Pinned or preferred path: an endpoint id, `direct`, `webtunnel`, or
+    /// `snowflake`.
     pub preferred: Option<String>,
     pub fallback_enabled: bool,
     pub unsupported_combination: UnsupportedCombination,
+    /// Minimum time a healthy incumbent path is kept before a voluntary
+    /// switch, in seconds. Failures and cooldowns ignore it.
+    pub min_dwell_secs: u32,
+    /// Points by which a challenger path must beat the incumbent's health
+    /// score before a switch is allowed. Equal states never switch.
+    pub hysteresis_points: u32,
+    /// Most extra connection attempts per connection when fallback is
+    /// enabled.
+    pub max_fallback_attempts: u32,
+    /// Delay between fallback attempts, in milliseconds. Also the window
+    /// in which a just-failed path is demoted out of auto/prefer
+    /// candidates (twice this window).
+    pub fallback_backoff_ms: u32,
 }
 
 /// How a path is chosen for a connection.
@@ -281,6 +296,10 @@ impl Default for Config {
                 preferred: None,
                 fallback_enabled: true,
                 unsupported_combination: UnsupportedCombination::Reject,
+                min_dwell_secs: 30,
+                hysteresis_points: 10,
+                max_fallback_attempts: 2,
+                fallback_backoff_ms: 250,
             },
             transports: Transports::default(),
             strategies: Strategies {

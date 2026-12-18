@@ -7,24 +7,25 @@
 //! here.
 //!
 //! Two transports exist in this build: direct TCP (the default) and the
-//! webtunnel bridge, which configuration must select explicitly with
-//! `selection.preferred = "webtunnel"`. A transport that is enabled but not
-//! selected, or not implemented at all, refuses the plan; nothing ever falls
-//! back to direct TCP silently. One strategy (segmentation) runs; SNI and
-//! padding are refused, or dropped under the degrade policy, and reported
-//! either way.
+//! webtunnel bridge. The plan's initial transport follows `selection.mode`:
+//! `manual` and `prefer` pin `selection.preferred`, `auto` starts on direct
+//! TCP and lets the runtime path selector choose per connection with a
+//! stated reason. A transport this build does not implement refuses the
+//! plan; nothing is ever substituted silently. One strategy (segmentation)
+//! runs; SNI and padding are refused, or dropped under the degrade policy,
+//! and reported either way.
 
 mod interface;
 mod plan;
 
 pub use interface::{
-    ConnectionContext, ConnectionPlan, Coordination, CoordinationError, Issue, IssueKind, Subject,
-    Transport, INVALID_PARAMETERS,
+    ConnectionContext, ConnectionPlan, Coordination, CoordinationError, FallbackRule, Issue,
+    IssueKind, SelectionMode, Subject, Transport, INVALID_PARAMETERS,
 };
 pub use plan::{
     invalid_parameters, CoordinationSettings, ExecutionPlan, Fallback, StrategyRequest,
-    StrategyState, UnsupportedPolicy, CONFLICTS, MISSING_CAPABILITY, TRANSPORT_NOT_IMPLEMENTED,
-    TRANSPORT_NOT_SELECTED, WEBTUNNEL_PATH, WEBTUNNEL_PREFERRED,
+    StrategyState, UnsupportedPolicy, CONFLICTS, MISSING_CAPABILITY, PREFERRED_REQUIRED,
+    TRANSPORT_NOT_IMPLEMENTED, WEBTUNNEL_PATH, WEBTUNNEL_PREFERRED,
 };
 
 /// The coordinator used by the listener: a validated plan, shared by every

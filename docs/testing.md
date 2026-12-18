@@ -35,7 +35,16 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | `run`: SOCKS5 CONNECT through the binary with an echo server, clean close on stdin EOF, bind conflict exit 5, public address refusal, enabled transport blocks start, disabled listener starts nothing, `check` bind test, `status` reports listener | `piyazche-cli/tests/run_socks5.rs` | end-to-end |
 | Segmentation: empty, below, equal, and above the fragment size; invalid sizes; partial, malformed, oversized, non-TLS, and multi-record input; byte order; no loss or duplication; write counts; delay and shutdown during the delay; write failure reported | `piyazche-net/src/strategy/segmentation.rs` | unit |
 | Segmentation through SOCKS5 with an echo server: exact bytes, counted writes match events, bytes after the ClientHello, non-TLS pass-through, malformed and mid-record close, 200 KB payload, inter-write delay | `piyazche-net/tests/strategy_pipeline.rs` | integration |
-| Coordination: no modules, segmentation alone, SNI and padding refused or dropped, enabled-but-unselected transport refused under both policies, WebTunnel selected only via `preferred`, Snowflake refused, missing capability, unimplemented before capability, documented order, conflicts under both policies, duplicates, determinism | `piyazche-net/src/coordination/plan.rs` | unit |
+| Coordination: no modules, segmentation alone, SNI and padding refused or dropped, an enabled WebTunnel planned as a pool candidate under `auto` with bounded fallback, `manual` pinning the tunnel, Snowflake refused under both policies, missing capability, unimplemented before capability, documented order, conflicts under both policies, duplicates, determinism | `piyazche-net/src/coordination/plan.rs` | unit |
+| Path registry: registration and lookup, duplicate registration, removal, disable/enable, capacity, deterministic listing, concurrency under threads | `piyazche-net/src/paths/mod.rs` | unit |
+| Health engine: healthy/degraded/unhealthy/unknown transitions, failure threshold, cooldown entry and expiry via the clock, success recovery, latency ring bounds, transport vs endpoint observation classification, `has_evidence` rules | `piyazche-net/src/health/engine.rs` | unit |
+| Probes: request dimensions, outcome-to-observation mapping, timeout classification, not-applicable attempts, bounded concurrency gate, per-path interval gating | `piyazche-net/src/health/probe.rs`, `piyazche-net/src/selection/mod.rs` | unit |
+| Selection policy: `manual` pin and refusal to substitute, `prefer` fallback and return, `auto` health ranking with deterministic tie-break, disabled and cooling paths excluded, hysteresis, minimum dwell, recent-failure demotion, fixed human-readable reasons | `piyazche-net/src/selection/mod.rs` | unit |
+| Fallback at the engine: bounded attempts, backoff budget, coordination refusals never retried, observer records every attempt, no retry without a retry policy | `piyazche-net/src/outbound/engine.rs` | unit |
+| Selection and fallback through the real pipeline: direct end to end with registry evidence, endpoint refusal never degrading transport health, exactly N bounded dials for N allowed attempts, zero dials on a refused plan, decisions drained as explained records | `piyazche-net/tests/path_selection.rs` | integration |
+| WebTunnel selected through the path runtime end to end: manual pin picks the tunnel, relay works, both health dimensions record the success | `piyazche-net/tests/webtunnel.rs` | integration |
+| CLI selection flows: direct `run` with `path.selected` diagnostics, a cooling pinned path fails the connection instead of switching to the configured tunnel, planted `wss_url` secret absent from selection diagnostics, `status --format json` carries a dry-run `decision` | `piyazche-cli/tests/path_selection.rs` | end-to-end |
+| `[selection]` Phase 9 keys: ranges, defaults, `direct` as a preferred value, existing conflicts unchanged | `piyazche-config/tests/schema.rs` | integration |
 | Privacy of strategy events: a planted SNI and payload, and destination addresses, absent from every event's debug output | `piyazche-net/tests/privacy.rs` | integration |
 | `check`, `status`, and `run` plan output: applied and dropped states, degrade behaviour, transport refusal, refusal before bind, JSON coordination block | `piyazche-cli/tests/strategy_plan.rs` | end-to-end |
 | Running `run` with strategies: SOCKS5 client to echo server with segmentation on (exact bytes, printed and event counters equal the real writes), segmentation off (no strategy events), SNI under degrade and reject, transport refusal before any bind | `piyazche-cli/tests/strategy_run.rs` | end-to-end |
@@ -88,9 +97,14 @@ file would appear, and the test fails.
 - Linux aarch64: type-checked only (`cargo check --target aarch64-unknown-linux-gnu`
   with a 1.88.0 standard library). Not linked, not run. Termux: not built or run on a
   device. See `docs/platforms.md`.
-- Health probing and path selection: not implemented (later phases). Snowflake:
-  not implemented, so only its refusal path is tested. WebTunnel is implemented
-  and tested on loopback only; no real WebTunnel or Tor endpoint was contacted.
+- Snowflake: not implemented, so only its refusal path is tested. WebTunnel is
+  implemented and tested on loopback only; no real WebTunnel or Tor endpoint was
+  contacted. Health probes run against loopback fixtures and configured test
+  targets only; no public-Internet endpoint is ever probed, so probe behaviour
+  against real networks is untested by design.
+- Real-world path churn (a path failing and recovering during live traffic) is
+  exercised with the injectable clock and mock observers, not by breaking a real
+  network mid-transfer.
 - SNI and padding runtime behaviour: not implemented, so only the refusal and drop
   paths are tested.
 - Signal-based shutdown (SIGINT/Ctrl-C, SIGTERM): not implemented; only stdin-close
@@ -111,6 +125,9 @@ file would appear, and the test fails.
 - A planted secret in the JSON report built from the event buffer is checked by
   the CLI privacy tests; there is no test that a planted secret reaches a report
   built from a live strategy run.
+- Mid-stream migration is not tested because it does not exist: after the relay
+  starts, a path failure ends the connection, and that explicit-failure path is
+  what the tests assert.
 - Formatting: `cargo fmt --all -- --check` is run by CI. Local checks used a rustfmt
   binary from a third-party npm package (rustfmt 1.8.0, matching the 1.88.0 toolchain),
   not the pinned `stable` toolchain. The result is recorded in the final report.

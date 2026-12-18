@@ -329,10 +329,13 @@ fn check_passes_for_disabled_modules_but_says_no_runtime_checks_ran() {
     assert_eq!(code(&output), OK);
     let text = stdout(&output);
     assert!(text.contains("no runtime checks were performed"), "{text}");
+    // Contract preserved: `check` performs no external requests. Phase 9
+    // wording now says where probing does happen (under `run`).
     assert!(
-        text.contains("endpoint connectivity checks: not implemented yet"),
+        text.contains("endpoint connectivity checks: not run by check"),
         "{text}"
     );
+    assert!(text.contains("health probes run under `run`"), "{text}");
 }
 
 #[test]

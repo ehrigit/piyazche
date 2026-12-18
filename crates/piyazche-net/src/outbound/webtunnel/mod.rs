@@ -26,6 +26,10 @@ mod crypto;
 mod roots;
 mod ws;
 
+// Re-exported for health probes: endpoint TLS probes reuse exactly the
+// tunnel's trust-store rules (system roots plus the optional `ca_file`).
+pub(crate) use roots::trust_store;
+
 // The RFC 6455 accept computation, pinned by the standard test vector, is
 // exported so external tests can answer a real handshake with the standard
 // rule rather than a private copy of it.

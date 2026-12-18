@@ -14,7 +14,8 @@ use std::time::Duration;
 use common::Echo;
 use piyazche_net::coordination::{
     ConnectionContext, Coordination, CoordinationError, CoordinationSettings, Coordinator,
-    ExecutionPlan, IssueKind, StrategyRequest, Subject, Transport, UnsupportedPolicy,
+    ExecutionPlan, Fallback, FallbackRule, IssueKind, SelectionMode, StrategyRequest, Subject,
+    Transport, UnsupportedPolicy,
 };
 use piyazche_net::outbound::{Destination, Host, OutboundEngine};
 use piyazche_net::strategy::segmentation::SegmentationSettings;
@@ -30,6 +31,8 @@ fn settings(
         preferred: None,
         strategies,
         policy,
+        mode: SelectionMode::Auto,
+        fallback: FallbackRule::default(),
     }
 }
 
@@ -163,33 +166,58 @@ fn applied_strategies_follow_the_documented_order_regardless_of_request_order() 
 // ---- transports are refused before any plan exists ----
 
 #[test]
-fn an_enabled_transport_is_refused_under_both_policies_and_yields_no_plan() {
+fn an_unimplemented_transport_is_refused_under_both_policies_and_yields_no_plan() {
+    // The original contract — a transport this build cannot run never
+    // produces a plan, under either policy — now applies to Snowflake.
+    // Phase 9 changed only the webtunnel half of the old rule: an enabled
+    // webtunnel is a selection-pool candidate, not a refusal (see the test
+    // below), because `auto` picks per connection with a stated reason
+    // instead of refusing at plan time.
     for policy in [UnsupportedPolicy::Reject, UnsupportedPolicy::Degrade] {
         let issues = ExecutionPlan::build(&settings(
             vec![segmentation(32, 0)],
             policy,
-            vec!["transports.webtunnel"],
+            vec!["transports.snowflake"],
         ))
-        .expect_err("an enabled transport must never produce a plan");
+        .expect_err("an unimplemented transport must never produce a plan");
         assert!(issues
             .iter()
-            .all(|i| matches!(i.subject, Subject::Transport("transports.webtunnel"))));
-        // WebTunnel exists in this build; without `preferred = "webtunnel"`
-        // the refusal is the explicit not-selected conflict, never a silent
-        // fallback to direct TCP.
-        assert_eq!(issues[0].kind, IssueKind::InvalidParameters);
+            .all(|i| matches!(i.subject, Subject::Transport("transports.snowflake"))));
+        assert_eq!(issues[0].kind, IssueKind::Unsupported);
     }
 }
 
 #[test]
-fn every_enabled_transport_is_named_in_the_refusal() {
+fn an_enabled_webtunnel_under_auto_is_a_pool_candidate_that_refuses_nothing() {
+    // Phase 9: under `auto` an enabled webtunnel joins the pool. The plan
+    // starts on the deterministic default (direct) and states bounded
+    // fallback — the tunnel is never silently dropped, and the runtime
+    // selector explains every per-connection choice.
+    let plan = ExecutionPlan::build(&settings(
+        vec![segmentation(32, 0)],
+        UnsupportedPolicy::Reject,
+        vec!["transports.webtunnel"],
+    ))
+    .expect("auto plans with webtunnel enabled");
+    assert_eq!(plan.transport(), Transport::Direct);
+    assert_eq!(plan.fallback(), Fallback::Bounded(2));
+}
+
+#[test]
+fn every_unimplemented_transport_is_named_in_the_refusal() {
+    // An enabled webtunnel no longer refuses, so only the unimplemented
+    // transport is named — and it is always named.
     let issues = ExecutionPlan::build(&settings(
         Vec::new(),
         UnsupportedPolicy::Degrade,
         vec!["transports.webtunnel", "transports.snowflake"],
     ))
-    .expect_err("both transports must be refused");
-    assert_eq!(issues.len(), 2);
+    .expect_err("snowflake must be refused");
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        issues[0].subject,
+        Subject::Transport("transports.snowflake")
+    );
 }
 
 // ---- conflicts ----

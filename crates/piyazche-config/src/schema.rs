@@ -254,12 +254,28 @@ fn selection(root: &mut Section, defaults: &Config) -> Result<Selection, ConfigE
             ],
         )?
         .unwrap_or(d.unsupported_combination);
+    let min_dwell_secs = s
+        .ranged("min_dwell_secs", limits::MIN_DWELL_SECS)?
+        .unwrap_or(d.min_dwell_secs);
+    let hysteresis_points = s
+        .ranged("hysteresis_points", limits::HYSTERESIS_POINTS)?
+        .unwrap_or(d.hysteresis_points);
+    let max_fallback_attempts = s
+        .ranged("max_fallback_attempts", limits::FALLBACK_ATTEMPTS)?
+        .unwrap_or(d.max_fallback_attempts);
+    let fallback_backoff_ms = s
+        .ranged("fallback_backoff_ms", limits::FALLBACK_BACKOFF_MS)?
+        .unwrap_or(d.fallback_backoff_ms);
     s.finish()?;
     Ok(Selection {
         mode,
         preferred,
         fallback_enabled,
         unsupported_combination,
+        min_dwell_secs,
+        hysteresis_points,
+        max_fallback_attempts,
+        fallback_backoff_ms,
     })
 }
 

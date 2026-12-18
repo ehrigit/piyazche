@@ -97,12 +97,26 @@ Strategy and coordination events:
 
 | Event | When |
 |---|---|
-| `coordination.plan.created` | the plan was built: transport, policy, applied and dropped counts |
+| `coordination.plan.created` | the plan was built: transport, policy, applied and dropped counts, and the fallback rule (`none`, `bounded (<n> extra attempts)`) |
 | `coordination.conflict.detected` | a strategy was dropped because it cannot run together with another requested strategy. A conflict that involves only a strategy which still runs is not reported |
 | `strategy.enabled` | a requested strategy is part of the plan |
 | `strategy.applied` | a strategy ran on one connection, with its application write count |
 | `strategy.skipped` | a planned strategy did not run on one connection, with the reason |
 | `strategy.unsupported` | a requested strategy cannot run in this build |
+
+Path selection events (drained from the bounded decision log when `run` stops,
+so a long run cannot accumulate unbounded per-connection selection records):
+
+| Event | When |
+|---|---|
+| `path.selected` | a connection was assigned a path: `connection`, `path` (`direct` or `webtunnel`), `reason` (fixed human-readable text), `switched` (`true` when this decision moved away from the previous path — the visible trace of adaptive fallback) |
+
+`status` prints the same explanation without running anything:
+`selection decision: <path> — <reason>` in text, and `selection.decision` in
+JSON. Reasons come from a closed set of static strings (for example
+`manual path selected`, `preferred path selected`, `best eligible health
+score`, `no eligible paths are currently available`); they cannot contain a
+destination, URL, or payload.
 
 Connection failures are split between `net.connection.failed` (a relay that broke)
 and `net.connect.failed` or `net.handshake.failed` (no relay was reached). A
@@ -125,10 +139,11 @@ Scope: `diagnostics` reports only the events of its own invocation. It does not 
 the events of a separate `run` process. Use the `run` log for a live or completed
 run.
 
-Connection and strategy events carry only a connection number, a fixed strategy or
-transport name, an error kind (for example `refused`, `timeout`, `resolve_failed`),
-a fixed skip reason, and counters. They never carry the destination address, domain
-name, SNI value, or payload bytes.
+Connection and strategy events carry only a connection number, a fixed strategy,
+transport, or path name, an error kind (for example `refused`, `timeout`,
+`resolve_failed`), a fixed skip reason, a fixed selection reason, and counters.
+They never carry the destination address, domain name, SNI value, tunnel URL, or
+payload bytes.
 
 Log writes never change a command's exit code. If stderr is closed, the failure
 is counted, not raised.

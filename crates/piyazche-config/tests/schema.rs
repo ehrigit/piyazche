@@ -478,6 +478,67 @@ fn selection_references_and_modes_are_checked() {
 }
 
 #[test]
+fn phase9_selection_bounds_are_validated() {
+    // Every new bound refuses out-of-range values with its own key.
+    for (body, key) in [
+        (
+            "[selection]\nmin_dwell_secs = 3601\n",
+            "selection.min_dwell_secs",
+        ),
+        (
+            "[selection]\nhysteresis_points = 101\n",
+            "selection.hysteresis_points",
+        ),
+        (
+            "[selection]\nmax_fallback_attempts = 0\n",
+            "selection.max_fallback_attempts",
+        ),
+        (
+            "[selection]\nmax_fallback_attempts = 9\n",
+            "selection.max_fallback_attempts",
+        ),
+        (
+            "[selection]\nfallback_backoff_ms = 60001\n",
+            "selection.fallback_backoff_ms",
+        ),
+    ] {
+        assert_error(&with_version(body), ConfigErrorKind::InvalidValue, key);
+    }
+
+    // In-range values parse and the defaults match the documented ones.
+    let config = Config::parse_str(&with_version(
+        "[selection]\nmin_dwell_secs = 5\nhysteresis_points = 0\nmax_fallback_attempts = 4\nfallback_backoff_ms = 100\n",
+    ))
+    .unwrap();
+    assert_eq!(config.selection.min_dwell_secs, 5);
+    assert_eq!(config.selection.hysteresis_points, 0);
+    assert_eq!(config.selection.max_fallback_attempts, 4);
+    assert_eq!(config.selection.fallback_backoff_ms, 100);
+
+    let defaults = Config::parse_str(&with_version("")).unwrap();
+    assert_eq!(defaults.selection.min_dwell_secs, 30);
+    assert_eq!(defaults.selection.hysteresis_points, 10);
+    assert_eq!(defaults.selection.max_fallback_attempts, 2);
+    assert_eq!(defaults.selection.fallback_backoff_ms, 250);
+}
+
+#[test]
+fn direct_is_a_valid_preferred_path() {
+    // Phase 9: the direct path is always registered, so `preferred =
+    // "direct"` resolves without an endpoint entry.
+    let config = Config::parse_str(&with_version(
+        "[selection]\nmode = \"manual\"\npreferred = \"direct\"\nfallback_enabled = false\n",
+    ))
+    .unwrap();
+    assert_eq!(config.selection.preferred.as_deref(), Some("direct"));
+    let config = Config::parse_str(&with_version(
+        "[selection]\nmode = \"prefer\"\npreferred = \"direct\"\nfallback_enabled = true\n",
+    ))
+    .unwrap();
+    assert_eq!(config.selection.preferred.as_deref(), Some("direct"));
+}
+
+#[test]
 fn preferred_transport_must_be_enabled() {
     let ok = Config::parse_str(&with_version(
         "[transports.webtunnel]\nenabled = true\nwss_url = \"wss://tunnel.example.com/\"\n[selection]\nmode = \"prefer\"\npreferred = \"webtunnel\"\n",

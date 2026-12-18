@@ -37,7 +37,7 @@ fn system_bundles() -> Vec<PathBuf> {
 ///
 /// A missing `ca_file` or a bundle without a single parseable certificate is
 /// an error, never a downgrade to an unverified session.
-pub(super) fn trust_store(ca_file: Option<&str>) -> Result<RootCertStore, WebTunnelError> {
+pub(crate) fn trust_store(ca_file: Option<&str>) -> Result<RootCertStore, WebTunnelError> {
     let mut store = RootCertStore::empty();
     let mut loaded_any_file = false;
     for path in system_bundles() {
