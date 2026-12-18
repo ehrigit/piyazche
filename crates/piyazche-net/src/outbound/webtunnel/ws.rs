@@ -132,8 +132,14 @@ fn validate_response(header: &str, expected: &str) -> Result<(), ConnectFailure>
     Ok(())
 }
 
-/// Writes one masked client frame (RFC 6455 §5.1).
-pub(super) fn write_frame<S: Write>(stream: &mut S, opcode: u8, payload: &[u8]) -> io::Result<()> {
+/// Builds one complete client frame — FIN set, masked per RFC 6455 §5.3 —
+/// entirely in memory.
+///
+/// Encoding is pure CPU and never touches the socket. The bridge flushes the
+/// returned bytes through a helper that does not hold the connection lock
+/// across a blocking write, so a slow peer cannot deadlock the two bridge
+/// threads against each other.
+pub(super) fn encode_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mask = random_mask();
     let mut frame = Vec::with_capacity(payload.len() + 14);
     frame.push(0x80 | opcode); // FIN, no RSV bits.
@@ -152,7 +158,7 @@ pub(super) fn write_frame<S: Write>(stream: &mut S, opcode: u8, payload: &[u8]) 
     for (i, byte) in payload.iter().enumerate() {
         frame.push(byte ^ mask[i % 4]);
     }
-    stream.write_all(&frame)
+    frame
 }
 
 /// Incremental parser for server-to-client frames.
@@ -487,9 +493,7 @@ mod tests {
 
     #[test]
     fn client_frames_are_masked_and_parseable() {
-        let mut sink = Cursor::new(Vec::new());
-        write_frame(&mut sink, OPCODE_BINARY, b"payload").expect("write");
-        let bytes = sink.into_inner();
+        let bytes = encode_frame(OPCODE_BINARY, b"payload");
         assert_eq!(bytes[0], 0x80 | OPCODE_BINARY);
         assert!(bytes[1] & 0x80 != 0, "client frames must be masked");
         let len = usize::from(bytes[1] & 0x7F);
@@ -506,9 +510,7 @@ mod tests {
     #[test]
     fn large_client_frames_use_the_sixteen_bit_length() {
         let payload = vec![0xAB; 300];
-        let mut sink = Cursor::new(Vec::new());
-        write_frame(&mut sink, OPCODE_BINARY, &payload).expect("write");
-        let bytes = sink.into_inner();
+        let bytes = encode_frame(OPCODE_BINARY, &payload);
         assert_eq!(bytes[1] & 0x7F, 126);
         assert_eq!(u16::from_be_bytes([bytes[2], bytes[3]]), 300);
     }

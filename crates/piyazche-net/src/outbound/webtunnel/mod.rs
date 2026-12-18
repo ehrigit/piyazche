@@ -45,9 +45,14 @@ use super::{ConnectFailure, Destination, Host};
 /// How long a bridge read waits for socket bytes before releasing the TLS
 /// connection lock, so the two bridge threads can never hold it at once.
 const BRIDGE_READ_POLL: Duration = Duration::from_millis(100);
-/// Hard cap on a single tunnel write. The relay's idle timeout normally ends
-/// a stalled connection first; this bound exists so a wedged peer cannot pin
-/// a bridge thread forever.
+/// Socket write attempt bound while flushing a frame. Short, so a stalled
+/// peer only keeps the connection lock for one attempt: between attempts the
+/// lock is released and the other bridge thread can drain.
+const BRIDGE_WRITE_POLL: Duration = Duration::from_millis(100);
+/// Hard cap on a single tunnel write, enforced by the flush loop across its
+/// lock-releasing attempts. The relay's idle timeout normally ends a stalled
+/// connection first; this bound exists so a wedged peer cannot pin a bridge
+/// thread forever.
 const BRIDGE_WRITE_CAP: Duration = Duration::from_secs(60);
 /// Plaintext buffer limit inside the TLS connection: bounded memory under a
 /// peer that stops reading while we keep receiving.
@@ -245,18 +250,20 @@ pub(crate) fn open(
 
     // Handshake complete: hand the halves to the bridge threads with their
     // own, longer-lived socket policies (the handshake's deadline-based
-    // timeouts must not leak into the relay phase).
+    // timeouts must not leak into the relay phase). Writes are bounded by
+    // short attempts — `write_frame` releases the connection lock between
+    // them and enforces `BRIDGE_WRITE_CAP` across the whole frame.
     let StreamOwned { conn, sock } = stream;
     let sock_up = sock.try_clone().map_err(|_| ConnectFailure::Failed)?;
     sock.set_read_timeout(Some(BRIDGE_READ_POLL))
         .map_err(|_| ConnectFailure::Failed)?;
-    sock.set_write_timeout(Some(BRIDGE_WRITE_CAP))
+    sock.set_write_timeout(Some(BRIDGE_WRITE_POLL))
         .map_err(|_| ConnectFailure::Failed)?;
     sock_up
         .set_read_timeout(Some(BRIDGE_READ_POLL))
         .map_err(|_| ConnectFailure::Failed)?;
     sock_up
-        .set_write_timeout(Some(BRIDGE_WRITE_CAP))
+        .set_write_timeout(Some(BRIDGE_WRITE_POLL))
         .map_err(|_| ConnectFailure::Failed)?;
 
     // Local TCP pair: the relay keeps its socket semantics (two independent
@@ -291,6 +298,61 @@ fn lock(conn: &Mutex<ClientConnection>) -> MutexGuard<'_, ClientConnection> {
     conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Writes one complete client frame to the tunnel without holding the
+/// connection lock across a blocking socket write.
+///
+/// The masked frame is queued into rustls under the lock (in memory), then
+/// the ciphertext is flushed in short socket attempts. Whenever the socket
+/// would block, the lock is released so the down link can keep draining the
+/// peer: a peer that stops reading — or a full echo path — must never wedge
+/// the two bridge threads against each other. `deadline` caps the whole
+/// frame; callers pass `BRIDGE_WRITE_CAP` measured from frame start.
+fn write_frame(
+    shared: &Mutex<ClientConnection>,
+    sock: &mut TcpStream,
+    opcode: u8,
+    payload: &[u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    let frame = ws::encode_frame(opcode, payload);
+    {
+        let mut conn = lock(shared);
+        conn.writer().write_all(&frame)?;
+    }
+    loop {
+        let progressed = {
+            let mut conn = lock(shared);
+            if !conn.wants_write() {
+                return Ok(());
+            }
+            match conn.write_tls(sock) {
+                Ok(0) => false,
+                Ok(_) => true,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    false
+                }
+                Err(error) => return Err(error),
+            }
+            // The guard drops here on every iteration: a blocked socket
+            // never keeps the down link from draining.
+        };
+        if !progressed {
+            std::thread::yield_now();
+            if Instant::now() >= deadline {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "tunnel write deadline",
+                ));
+            }
+        }
+    }
+}
+
 /// Reads plain bytes from the local pair and writes masked binary frames to
 /// the tunnel. Ends the connection when either side fails.
 fn spawn_up_link(
@@ -308,12 +370,16 @@ fn spawn_up_link(
                     Ok(n) => n,
                     Err(_) => break,
                 };
-                let mut conn = lock(&shared);
-                let mut stream = Stream {
-                    conn: &mut *conn,
-                    sock: &mut sock_up,
-                };
-                if ws::write_frame(&mut stream, ws::OPCODE_BINARY, &buffer[..read]).is_err() {
+                let deadline = Instant::now() + BRIDGE_WRITE_CAP;
+                if write_frame(
+                    &shared,
+                    &mut sock_up,
+                    ws::OPCODE_BINARY,
+                    &buffer[..read],
+                    deadline,
+                )
+                .is_err()
+                {
                     break;
                 }
             }
@@ -357,6 +423,13 @@ fn spawn_down_link(
                         Err(_) => break 'connection,
                     }
                 };
+                if read.is_none() {
+                    // An empty poll: back off with the lock released. The up
+                    // link needs a guaranteed window to queue and flush its
+                    // frames — re-acquiring immediately after a 100 ms hold
+                    // starves it on a two-core host.
+                    thread::sleep(BRIDGE_READ_POLL);
+                }
                 if let Some(n) = read {
                     reader.push(&chunk[..n]);
                 }
@@ -373,25 +446,29 @@ fn spawn_down_link(
                             }
                         }
                         ws::OPCODE_PING => {
-                            let mut conn = lock(&shared);
-                            let mut stream = Stream {
-                                conn: &mut *conn,
-                                sock: &mut sock_down,
-                            };
-                            if ws::write_frame(&mut stream, ws::OPCODE_PONG, &frame.payload)
-                                .is_err()
+                            let deadline = Instant::now() + BRIDGE_WRITE_CAP;
+                            if write_frame(
+                                &shared,
+                                &mut sock_down,
+                                ws::OPCODE_PONG,
+                                &frame.payload,
+                                deadline,
+                            )
+                            .is_err()
                             {
                                 break 'connection;
                             }
                         }
                         ws::OPCODE_PONG => {}
                         ws::OPCODE_CLOSE => {
-                            let mut conn = lock(&shared);
-                            let mut stream = Stream {
-                                conn: &mut *conn,
-                                sock: &mut sock_down,
-                            };
-                            let _ = ws::write_frame(&mut stream, ws::OPCODE_CLOSE, &frame.payload);
+                            let deadline = Instant::now() + BRIDGE_WRITE_CAP;
+                            let _ = write_frame(
+                                &shared,
+                                &mut sock_down,
+                                ws::OPCODE_CLOSE,
+                                &frame.payload,
+                                deadline,
+                            );
                             break 'connection;
                         }
                         _ => break 'connection,
