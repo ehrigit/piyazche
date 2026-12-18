@@ -25,10 +25,32 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        id: test-default
+        run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee /tmp/test-default.log
 
       - name: Build for x86_64 Linux
         run: cargo build --workspace --target x86_64-unknown-linux-gnu
+
+      # Temporary diagnostic (remove once green): mirror failing test
+      # names onto the PR; Actions logs are not downloadable everywhere.
+      - name: Report default test failure on the PR
+        if: failure() && steps.test-default.outcome == 'failure' && github.event_name == 'pull_request'
+        permissions:
+          pull-requests: write
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo 'Default test failure diagnostic. Failing tests:'
+            echo; echo '```text'
+            grep -E '^test .* FAILED$|^failures:$' /tmp/test-default.log | head -40 || true
+            echo; echo 'Output tail:'; echo
+            tail -c 35000 /tmp/test-default.log
+            echo '```'
+          } > /tmp/default-report.md
+          gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/default-report.md
 
   linux-arti:
     name: Arti feature clippy, test, build (Linux x86_64)
@@ -52,6 +74,16 @@ jobs:
         run: |
           set -o pipefail
           cargo clippy -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --all-targets --features arti-transport -- -D warnings 2>&1 | tee /tmp/clippy-arti.log
+
+
+      - name: Test with Arti feature
+        id: test-arti
+        run: |
+          set -o pipefail
+          cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport 2>&1 | tee /tmp/test-arti.log
+
+      - name: Build CLI with Arti feature
+        run: cargo build -p piyazche-cli --features arti-transport
 
       # Temporary diagnostic: mirror failure output onto the PR so failures
       # are readable without the Actions log download. Remove once this job
@@ -77,12 +109,3 @@ jobs:
             fi
           } > /tmp/arti-report.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/arti-report.md
-
-      - name: Test with Arti feature
-        id: test-arti
-        run: |
-          set -o pipefail
-          cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport 2>&1 | tee /tmp/test-arti.log
-
-      - name: Build CLI with Arti feature
-        run: cargo build -p piyazche-cli --features arti-transport
