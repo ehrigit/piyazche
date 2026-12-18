@@ -14,10 +14,6 @@ env:
 jobs:
   linux-x86_64:
     name: Format, lint, test, build (Linux x86_64)
-    # TEMPORARY: pull-requests write only for the diagnostic step below.
-    permissions:
-      contents: read
-      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,21 +26,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: |
-          set -o pipefail
-          cargo test --workspace 2>&1 | tee "$RUNNER_TEMP/test.log"
-
-      # TEMPORARY diagnostic (remove with the tee above once green):
-      # the dev sandbox cannot fetch Actions logs, so failures are
-      # reported as a PR comment instead.
-      - name: Report test failures (temporary diagnostic)
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          { echo "Temporary CI diagnostic for ${{ github.sha }} (default job):"; grep -E "^failures:$" -A 40 "$RUNNER_TEMP/test.log" || true; grep -E "^test .* FAILED" "$RUNNER_TEMP/test.log" || true; } > "$RUNNER_TEMP/diag.md"
-          PR=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" -q '.[0].number' 2>/dev/null || true)
-          if [ -n "$PR" ]; then gh pr comment "$PR" --repo "${{ github.repository }}" --body-file "$RUNNER_TEMP/diag.md"; fi
+        run: cargo test --workspace
 
       - name: Build for x86_64 Linux
         run: cargo build --workspace --target x86_64-unknown-linux-gnu

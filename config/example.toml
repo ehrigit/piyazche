@@ -103,7 +103,7 @@ enabled = false
 enabled = false
 # state_dir = "/absolute/path/to/arti-state"   # optional; absolute; Arti keeps state there (cache in <state_dir>/cache)
 # worker_threads = 2                           # 1..=16; Tokio worker threads for the Arti backend
-# bridges = ["Bridge webtunnel 192.0.2.55:443 <fingerprint> url=https://bridge.example/tunnel ver=1.0.0"]
+# bridges = ["Bridge webtunnel <bridge-ip>:443 <fingerprint> url=https://bridge.example/tunnel ver=1.0.0"]
 #                                                 # optional; torrc-style Arti bridge lines. SECRETS: keep this file private.
 # [[transports.arti.pt_transports]]             # optional; requires at least one bridge line above
 # protocols = ["webtunnel"]                     # required; protocol names this transport provides
