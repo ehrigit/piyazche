@@ -61,7 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          { echo 'Arti clippy failed; output tail:'; echo; echo '```text'; tail -c 50000 /tmp/clippy-arti.log; echo '```'; } > /tmp/clippy-report.md
+          { echo 'Arti clippy failed. Error lines:'; echo; echo '```text'; grep -E '^(error|warning: unused|warning: .*generated)' /tmp/clippy-arti.log | head -60; echo; echo 'Output tail:'; echo; tail -c 40000 /tmp/clippy-arti.log; echo '```'; } > /tmp/clippy-report.md
           gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/clippy-report.md
 
       - name: Test with Arti feature

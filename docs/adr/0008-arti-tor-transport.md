@@ -106,10 +106,11 @@ OnDemand).create_unbootstrapped()`):
   explicitly). If a connect deadline fires mid-bootstrap the attempt fails
   with `Timeout`; Arti's background bootstrap continues and later attempts
   reuse it. The client is never rebuilt per connection.
-- Shutdown is controlled: dropping the backend calls
-  `runtime.shutdown_background()`; bridge threads end when their streams
-  close. No process exit is forced by piyazche, and no lock is held while
-  waiting for Arti.
+- Shutdown is controlled by field drop order: the client field is declared
+  before the runtime, so dropping the backend stops Arti first and the
+  runtime is dropped when the last bridge thread releases its clone (bridge
+  threads end when their streams close). No process exit is forced by
+  piyazche, and no lock is held while waiting for Arti.
 - Backend state (`NotStarted` / `Ready` / `Failed(kind)`) distinguishes
   "client object exists" from connectivity: `Ready` is **not** proof of Tor
   reachability. Only an established stream is.

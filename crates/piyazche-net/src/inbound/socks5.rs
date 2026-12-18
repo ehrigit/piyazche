@@ -305,7 +305,11 @@ mod tests {
     #[test]
     fn truncated_request_is_an_io_error() {
         let bytes = request_bytes(&[ATYP_IPV4, 127, 0], 80);
-        match read_request(&mut bytes[..bytes.len() - 1].as_ref()) {
+        // Bind the truncated slice with a concrete type: in feature builds
+        // whose dependency graph contains bstr/winnow, `[u8]::as_ref` alone
+        // is ambiguous (multiple AsRef impls for [u8]).
+        let truncated: &[u8] = &bytes[..bytes.len() - 1];
+        match read_request(&mut truncated) {
             Err(ProtocolError::Io(error)) => assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof),
             other => panic!("expected truncation, got {other:?}"),
         }

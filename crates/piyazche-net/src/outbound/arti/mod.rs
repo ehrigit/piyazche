@@ -234,8 +234,11 @@ impl std::error::Error for ArtiBackendError {}
 /// local filesystem setup and no Tor network traffic.
 pub struct ArtiBackend {
     settings: ArtiSettings,
-    runtime: Arc<tokio::runtime::Runtime>,
+    /// Declared before `runtime` so dropping the backend stops Arti (its
+    /// tasks wind down) before the runtime itself is dropped; bridge
+    /// threads may still hold runtime clones and finish on their own.
     client: Mutex<Option<Arc<TorClient<PreferredRuntime>>>>,
+    runtime: Arc<tokio::runtime::Runtime>,
     /// Serializes client construction so concurrent first connections
     /// build the client once, not once per thread.
     init_lock: Mutex<()>,
@@ -346,14 +349,10 @@ impl ArtiBackend {
     }
 }
 
-impl Drop for ArtiBackend {
-    /// Stops the runtime's tasks without waiting for them: bridge threads
-    /// end when their streams close, and the process is never held open
-    /// by Arti background work after the backend goes away.
-    fn drop(&mut self) {
-        self.runtime.shutdown_background();
-    }
-}
+// No manual Drop impl: field declaration order (client before runtime above)
+// stops Arti first, and the runtime is dropped when the last bridge thread
+// releases its clone. (tokio's `shutdown_background` consumes the Runtime
+// and cannot be called through the shared Arc<Runtime>.)
 
 impl fmt::Debug for ArtiBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -474,8 +473,8 @@ fn map_local_failure(error: io::Error) -> ConnectFailure {
 /// expects: when either side finishes, the other side's write half is
 /// shut down, and the thread (and the Arti stream) ends. The thread is
 /// detached like webtunnel's bridge threads: the relay closing its
-/// sockets is what ends it, and the runtime's background shutdown ends
-/// the remainder if the backend goes away first.
+/// sockets is what ends it; if the backend goes away first, the runtime
+/// is dropped when the last bridge thread releases its clone.
 fn bridge<S>(
     runtime: &Arc<tokio::runtime::Runtime>,
     stream: S,
