@@ -659,19 +659,9 @@ mod tests {
         // DataStream: this proves the adapter's byte plumbing, not Tor
         // connectivity (which only a real stream can prove).
         let backend = ArtiBackend::new(ArtiSettings::new(None, 1)).expect("backend");
-        let (mut far, mut peer) = tokio::io::duplex(64);
-        let (relay_end, bridge_end) = local_pair().expect("local pair");
-        let mut relay_end = relay_end;
-        bridge(
-            &backend.runtime,
-            {
-                // Move the duplex half into the bridge as an owned stream.
-                let taken = std::mem::replace(&mut far, tokio::io::duplex(1).0);
-                taken
-            },
-            bridge_end,
-        )
-        .expect("bridge spawns");
+        let (far, mut peer) = tokio::io::duplex(64);
+        let (mut relay_end, bridge_end) = local_pair().expect("local pair");
+        bridge(&backend.runtime, far, bridge_end).expect("bridge spawns");
         // Up: relay -> bridge -> far side.
         relay_end.write_all(b"hello upstream").expect("write up");
         let mut up = [0u8; 14];
