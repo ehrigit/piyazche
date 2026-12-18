@@ -65,12 +65,12 @@ jobs:
             echo 'Arti job failure diagnostic.'
             if [ -s /tmp/clippy-arti.log ]; then
               echo; echo 'Clippy error lines:'; echo; echo '```text'
-              grep -E '^(error|warning: unused|warning: .*generated)' /tmp/clippy-arti.log | head -60
+              grep -E '^(error|warning: unused|warning: .*generated)' /tmp/clippy-arti.log | head -60 || true
               echo '```'
             fi
             if [ -s /tmp/test-arti.log ]; then
               echo; echo 'Failing tests:'; echo; echo '```text'
-              grep -E '^test .* FAILED$|^failures:$' /tmp/test-arti.log | head -40
+              grep -E '^test .* FAILED$|^failures:$' /tmp/test-arti.log | head -40 || true
               echo; echo 'Test output tail:'; echo
               tail -c 35000 /tmp/test-arti.log
               echo '```'
