@@ -21,6 +21,6 @@ arti-transport = ["dep:arti-client", "dep:tokio", "dep:tor-rtcompat", "piyazche-
 piyazche-core = { path = "../piyazche-core" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17"
-arti-client = { version = "0.49", default-features = false, features = ["tokio", "native-tls", "compression", "static-sqlite"], optional = true }
+arti-client = { version = "0.49", default-features = false, features = ["tokio", "native-tls", "compression", "static-sqlite", "pt-client"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync"], optional = true }
 tor-rtcompat = { version = "0.49", default-features = false, features = ["tokio", "native-tls"], optional = true }

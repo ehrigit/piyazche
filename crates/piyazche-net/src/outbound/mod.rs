@@ -16,7 +16,10 @@ pub mod webtunnel;
 use std::net::IpAddr;
 
 #[cfg(feature = "arti-transport")]
-pub use arti::{ArtiBackend, ArtiBackendError, ArtiFailureKind, ArtiSettings, ArtiState};
+pub use arti::{
+    ArtiBackend, ArtiBackendError, ArtiFailureKind, ArtiPtTransport, ArtiPtTransportKind,
+    ArtiSettings, ArtiState,
+};
 pub use engine::{ConnectFailure, Connected, ConnectionObserver, OutboundEngine, RetryPolicy};
 pub use relay::{relay, FirstFlightSpec, RelayOutcome};
 pub use webtunnel::{WebTunnelError, WebTunnelSettings};

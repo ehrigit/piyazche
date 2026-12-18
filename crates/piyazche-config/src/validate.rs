@@ -4,7 +4,7 @@
 //! checks the rules that need the whole configuration, and it re-checks ranges
 //! so programmatically built configurations are held to the same standard.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
 use piyazche_core::ModuleId;
@@ -48,6 +48,9 @@ pub(crate) mod limits {
     pub(crate) const MAX_ID_LEN: usize = 64;
     pub(crate) const MAX_HOST_LEN: usize = 253;
     pub(crate) const MAX_PATH_LEN: usize = 4_096;
+    pub(crate) const MAX_BRIDGES: usize = 64;
+    pub(crate) const MAX_BRIDGE_LINE_LEN: usize = 8_192;
+    pub(crate) const MAX_PT_TRANSPORTS: usize = 16;
 }
 
 impl Config {
@@ -285,6 +288,14 @@ fn validate_transports(transports: &Transports) -> Result<(), ConfigError> {
 /// absolute (Arti keeps state there, like `paths.state_dir`); the worker
 /// count is bounded. Omitting `state_dir` selects Arti's own
 /// OS-conventional locations, which need no validation here.
+///
+/// Bridge lines are secrets: they are checked for shape only (non-empty
+/// single lines within a length bound) and are never echoed in errors;
+/// Arti parses their grammar when the backend is built. Pluggable
+/// transports must pair with at least one bridge, must set exactly one
+/// of `path` (managed binary, absolute) or `proxy_addr` (unmanaged
+/// loopback listener), and must not repeat a protocol name — Arti would
+/// otherwise silently let the last entry win.
 fn validate_arti(transports: &Transports) -> Result<(), ConfigError> {
     let arti = &transports.arti;
     if let Some(dir) = &arti.state_dir {
@@ -294,7 +305,121 @@ fn validate_arti(transports: &Transports) -> Result<(), ConfigError> {
         "transports.arti.worker_threads",
         arti.worker_threads,
         limits::ARTI_WORKER_THREADS,
-    )
+    )?;
+    if arti.bridges.len() > limits::MAX_BRIDGES {
+        return Err(invalid(
+            "transports.arti.bridges",
+            "too many bridge lines configured",
+        ));
+    }
+    for line in &arti.bridges {
+        if line.trim().is_empty()
+            || line.len() > limits::MAX_BRIDGE_LINE_LEN
+            || line.chars().any(char::is_control)
+        {
+            return Err(invalid(
+                "transports.arti.bridges",
+                "bridge lines must be non-empty single lines",
+            ));
+        }
+    }
+    let transports_key = "transports.arti.pt_transports";
+    if !arti.pt_transports.is_empty() && arti.bridges.is_empty() {
+        return Err(invalid(
+            transports_key,
+            "pluggable transports require at least one bridge in `bridges`",
+        ));
+    }
+    if arti.pt_transports.len() > limits::MAX_PT_TRANSPORTS {
+        return Err(invalid(
+            transports_key,
+            "too many pluggable transports configured",
+        ));
+    }
+    let mut seen_protocols: Vec<&str> = Vec::new();
+    for (index, transport) in arti.pt_transports.iter().enumerate() {
+        let base = format!("{transports_key}[{}]", index + 1);
+        let protocols_key = format!("{base}.protocols");
+        if transport.protocols.is_empty() {
+            return Err(invalid(&protocols_key, "at least one protocol is required"));
+        }
+        for protocol in &transport.protocols {
+            let name_ok = !protocol.is_empty()
+                && protocol
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !name_ok {
+                return Err(invalid(
+                    &protocols_key,
+                    "protocol names use letters, digits, '-' and '_' only",
+                ));
+            }
+            if seen_protocols.contains(&protocol.as_str()) {
+                return Err(invalid(
+                    &protocols_key,
+                    "duplicate pluggable transport protocol",
+                ));
+            }
+            seen_protocols.push(protocol.as_str());
+        }
+        match (&transport.path, &transport.proxy_addr) {
+            (Some(path), None) => {
+                valid_absolute_path(&format!("{base}.path"), path)?;
+            }
+            (None, Some(proxy_addr)) => {
+                if !transport.arguments.is_empty() {
+                    return Err(invalid(
+                        &format!("{base}.arguments"),
+                        "arguments require a managed transport (`path`)",
+                    ));
+                }
+                if transport.run_on_startup {
+                    return Err(invalid(
+                        &format!("{base}.run_on_startup"),
+                        "run_on_startup requires a managed transport (`path`)",
+                    ));
+                }
+                validate_loopback_addr(&format!("{base}.proxy_addr"), proxy_addr)?;
+            }
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    &base,
+                    "set exactly one of `path` (managed) or `proxy_addr` (unmanaged), not both",
+                ));
+            }
+            (None, None) => {
+                return Err(invalid(
+                    &base,
+                    "set exactly one of `path` (managed) or `proxy_addr` (unmanaged)",
+                ));
+            }
+        }
+        for argument in &transport.arguments {
+            if argument.chars().any(char::is_control) {
+                return Err(invalid(
+                    &format!("{base}.arguments"),
+                    "arguments must not contain control characters",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An unmanaged pluggable-transport address: a loopback IP literal with a
+/// real port. Arti itself only warns about non-local transports; this
+/// build refuses them, because a remote plaintext SOCKS hop to a PT would
+/// expose the bridge connection metadata to the local network.
+fn validate_loopback_addr(key: &str, value: &str) -> Result<(), ConfigError> {
+    let expected = "expected a loopback IP:port (for example 127.0.0.1:11080)";
+    let addr: SocketAddr = value.parse().map_err(|_| invalid(key, expected))?;
+    if !addr.ip().is_loopback() {
+        return Err(invalid(key, "address must be loopback"));
+    }
+    if addr.port() == 0 {
+        return Err(invalid(key, "port must not be 0"));
+    }
+    Ok(())
 }
 
 fn validate_transport(name: &str, transport: &TransportConfig) -> Result<(), ConfigError> {

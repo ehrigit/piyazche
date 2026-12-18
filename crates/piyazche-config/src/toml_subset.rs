@@ -2,11 +2,12 @@
 //!
 //! Supported: comments, bare keys, `[table]` and `[[array.of.tables]]`
 //! headers, basic and literal strings, decimal integers (with `_` digit
-//! separators), and booleans.
+//! separators), booleans, and single-line arrays of strings.
 //!
 //! Rejected with an explicit message: dotted keys, quoted keys, inline tables,
-//! arrays, floating-point numbers, dates, multi-line strings, and any other
-//! value form. Duplicate keys and duplicate table definitions are errors.
+//! arrays of non-strings, multi-line arrays, floating-point numbers, dates,
+//! multi-line strings, and any other value form. Duplicate keys and duplicate
+//! table definitions are errors.
 //!
 //! The parser never echoes value text in its error messages.
 
@@ -14,12 +15,14 @@ use std::collections::BTreeMap;
 
 use crate::error::{ConfigError, ConfigErrorKind};
 
-/// Scalar values supported by the schema.
+/// Values supported by the schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Value {
     Str(String),
     Int(i64),
     Bool(bool),
+    /// A single-line array of strings (`["a", 'b']`).
+    StrList(Vec<String>),
 }
 
 /// A node in the parsed document.
@@ -293,12 +296,83 @@ fn parse_value(text: &str, line: usize) -> Result<(Value, usize), ConfigError> {
         None => Err(syntax(line, "missing value after `=`")),
         Some(b'"') => parse_basic_string(text, line),
         Some(b'\'') => parse_literal_string(text, line),
-        Some(b'[') => Err(syntax(
-            line,
-            "arrays are not supported in configuration schema v1",
-        )),
+        Some(b'[') => parse_string_array(text, line),
         Some(b'{') => Err(syntax(line, "inline tables are not supported")),
         Some(_) => parse_scalar_token(text, line),
+    }
+}
+
+/// Parses a single-line array of strings at the start of `text` (which
+/// begins with `[`). Elements must be basic or literal strings; a trailing
+/// comma is allowed. Multi-line arrays are rejected: the parser is
+/// line-oriented, so an unterminated array here means the closing bracket
+/// is not on this line.
+fn parse_string_array(text: &str, line: usize) -> Result<(Value, usize), ConfigError> {
+    let mut rest = &text[1..];
+    let mut consumed = 1usize;
+    let mut items = Vec::new();
+    loop {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        consumed += rest.len() - trimmed.len();
+        rest = trimmed;
+        if rest.starts_with(']') {
+            return Ok((Value::StrList(items), consumed + 1));
+        }
+        if rest.is_empty() {
+            return Err(syntax(
+                line,
+                "unterminated array (arrays must fit on one line)",
+            ));
+        }
+        if rest.starts_with('#') {
+            return Err(syntax(
+                line,
+                "comments inside arrays are not supported (arrays must fit on one line)",
+            ));
+        }
+        let (value, used) = match rest.as_bytes().first() {
+            Some(b'"') => parse_basic_string(rest, line)?,
+            Some(b'\'') => parse_literal_string(rest, line)?,
+            Some(_) => {
+                return Err(syntax(
+                    line,
+                    "arrays in configuration schema v1 hold strings only",
+                ))
+            }
+            None => {
+                return Err(syntax(
+                    line,
+                    "unterminated array (arrays must fit on one line)",
+                ))
+            }
+        };
+        let Value::Str(item) = value else {
+            return Err(syntax(
+                line,
+                "arrays in configuration schema v1 hold strings only",
+            ));
+        };
+        items.push(item);
+        consumed += used;
+        rest = &rest[used..];
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        consumed += rest.len() - trimmed.len();
+        rest = trimmed;
+        if let Some(after) = rest.strip_prefix(',') {
+            consumed += 1;
+            rest = after;
+            continue;
+        }
+        if let Some(_after) = rest.strip_prefix(']') {
+            return Ok((Value::StrList(items), consumed + 1));
+        }
+        if rest.starts_with('#') {
+            return Err(syntax(
+                line,
+                "comments inside arrays are not supported (arrays must fit on one line)",
+            ));
+        }
+        return Err(syntax(line, "expected `,` or `]` in array"));
     }
 }
 
@@ -444,6 +518,40 @@ mod tests {
         assert_eq!(root_value("a = true", "a"), Value::Bool(true));
         assert_eq!(root_value("a = false # note", "a"), Value::Bool(false));
         assert_eq!(root_value("a = \"x\" # note", "a"), Value::Str("x".into()));
+    }
+
+    #[test]
+    fn parses_string_arrays() {
+        assert_eq!(
+            root_value("a = []", "a"),
+            Value::StrList(Vec::new()),
+            "empty array"
+        );
+        assert_eq!(
+            root_value(r#"a = ["one", 'two']"#, "a"),
+            Value::StrList(vec!["one".into(), "two".into()]),
+            "mixed basic and literal strings"
+        );
+        assert_eq!(
+            root_value(r#"a = [ "spaced" , "out" , ]"#, "a"),
+            Value::StrList(vec!["spaced".into(), "out".into()]),
+            "whitespace and a trailing comma"
+        );
+        assert_eq!(
+            root_value(r#"a = ["x"] # note"#, "a"),
+            Value::StrList(vec!["x".into()]),
+            "a comment may follow the array"
+        );
+        for doc in [
+            "a = [1, 2]",
+            "a = [true]",
+            "a = [[\"nested\"]]",
+            "a = [\"unterminated\"",
+            "a = [\"x\" \"y\"]",
+            "a = [\"x\", # comment\n]",
+        ] {
+            assert!(parse(doc).is_err(), "must be rejected: {doc}");
+        }
     }
 
     #[test]

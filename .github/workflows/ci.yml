@@ -76,8 +76,8 @@ jobs:
 
       - name: Resolve and commit Cargo.lock if needed
         run: |
-          if grep -q 'name = "arti-client"' Cargo.lock; then
-            echo "arti-client already locked; nothing to do"
+          if grep -q 'name = "arti-client"' Cargo.lock && grep -q 'name = "tor-ptmgr"' Cargo.lock; then
+            echo "arti-client and tor-ptmgr already locked; nothing to do"
             exit 0
           fi
           cargo check -p piyazche-net --features arti-transport

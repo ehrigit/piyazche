@@ -12,9 +12,16 @@
 //!
 //! Boundaries and limitations, stated plainly:
 //!
-//! - No bridges or pluggable transports are configured: the
-//!   `bridge-client`/`pt-client` Arti features are not enabled, and the
-//!   in-process WebTunnel bridge is *not* supplied to Arti (see ADR 0008).
+//! - Bridges and pluggable transports go through Arti's own supported
+//!   boundary only (the `pt-client` feature): torrc-style bridge lines
+//!   plus Arti `TransportConfig`s — either *managed*, where Arti spawns
+//!   an external PT binary the user provides, or *unmanaged*, where Arti
+//!   connects to a loopback PT listener the user runs. This crate does
+//!   not bundle or spawn anything itself, and the in-process WebTunnel
+//!   bridge is *not* supplied to Arti: it is not wire-compatible with
+//!   the Tor WebTunnel PT (see ADR 0008 §6). When bridge lines are
+//!   configured, Arti is told to insist on them, so a bootstrap that
+//!   cannot use them fails instead of silently using public relays.
 //! - `.onion` destinations are not supported (no onion-service-client
 //!   feature); Arti refuses them and the refusal is classified like any
 //!   other stream failure.
@@ -31,13 +38,16 @@
 
 use std::fmt;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Instant;
 
-use arti_client::config::TorClientConfigBuilder;
+use arti_client::config::pt::TransportConfigBuilder;
+use arti_client::config::{
+    BoolOrAuto, BridgeConfigBuilder, CfgPath, PtTransportName, TorClientConfigBuilder,
+};
 use arti_client::{BootstrapBehavior, ErrorKind, HasKind, TorClient, TorClientConfig};
 use piyazche_core::ErrorCategory;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -45,13 +55,18 @@ use tor_rtcompat::PreferredRuntime;
 
 use super::{ConnectFailure, Destination, Host};
 
-/// Validated Arti backend settings: where Arti keeps state, and how many
-/// Tokio worker threads its runtime may use. Built once at startup.
+/// Validated Arti backend settings: where Arti keeps state, how many
+/// Tokio worker threads its runtime may use, and the optional bridge /
+/// pluggable-transport configuration. Built once at startup.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ArtiSettings {
     /// Configured state directory; `None` selects Arti's defaults.
     state_dir: Option<PathBuf>,
     worker_threads: usize,
+    /// Tor bridge lines, verbatim. Secrets: never logged or echoed.
+    bridges: Vec<String>,
+    /// Pluggable transports Arti may use for those bridges.
+    pt_transports: Vec<ArtiPtTransport>,
 }
 
 impl ArtiSettings {
@@ -60,14 +75,34 @@ impl ArtiSettings {
     pub const MIN_WORKER_THREADS: usize = 1;
     pub const MAX_WORKER_THREADS: usize = 16;
 
-    /// Creates settings. `worker_threads` is clamped into
-    /// [`Self::MIN_WORKER_THREADS`]..=[`Self::MAX_WORKER_THREADS`].
+    /// Creates settings without bridges or pluggable transports (Arti
+    /// dials the public network directly). `worker_threads` is clamped
+    /// into [`Self::MIN_WORKER_THREADS`]..=[`Self::MAX_WORKER_THREADS`].
     pub fn new(state_dir: Option<PathBuf>, worker_threads: usize) -> Self {
         Self {
             state_dir,
             worker_threads: worker_threads
                 .clamp(Self::MIN_WORKER_THREADS, Self::MAX_WORKER_THREADS),
+            bridges: Vec::new(),
+            pt_transports: Vec::new(),
         }
+    }
+
+    /// Sets the bridge lines and pluggable transports Arti should use.
+    /// The lines are parsed by Arti when the client configuration is
+    /// built; a line Arti cannot parse fails client construction with
+    /// [`ArtiFailureKind::InvalidConfig`] before any network traffic.
+    /// Transports without at least one bridge are rejected the same
+    /// way, rather than being silently ignored by Arti.
+    #[must_use]
+    pub fn with_bridge_config(
+        mut self,
+        bridges: Vec<String>,
+        pt_transports: Vec<ArtiPtTransport>,
+    ) -> Self {
+        self.bridges = bridges;
+        self.pt_transports = pt_transports;
+        self
     }
 
     /// Whether a state directory was explicitly configured. The path
@@ -80,11 +115,23 @@ impl ArtiSettings {
     pub const fn worker_threads(&self) -> usize {
         self.worker_threads
     }
+
+    /// Number of configured bridge lines. The lines themselves are
+    /// secrets and are never exposed.
+    pub const fn bridge_count(&self) -> usize {
+        self.bridges.len()
+    }
+
+    /// Number of configured pluggable transports.
+    pub const fn pt_transport_count(&self) -> usize {
+        self.pt_transports.len()
+    }
 }
 
 impl fmt::Debug for ArtiSettings {
     /// Redacted on purpose: the state directory may sit under a personal
-    /// path and must never reach logs or diagnostics.
+    /// path and bridge lines are secrets, so neither may reach logs or
+    /// diagnostics.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ArtiSettings")
             .field(
@@ -96,7 +143,104 @@ impl fmt::Debug for ArtiSettings {
                 },
             )
             .field("worker_threads", &self.worker_threads)
+            .field("bridges", &format!("<{} lines>", self.bridges.len()))
+            .field("pt_transports", &self.pt_transports.len())
             .finish()
+    }
+}
+
+/// One pluggable transport Arti can use to reach its bridges: the
+/// protocol names it provides, and how Arti contacts it. Mirrors Arti's
+/// own managed/unmanaged `TransportConfig` split exactly.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArtiPtTransport {
+    protocols: Vec<String>,
+    kind: ArtiPtTransportKind,
+}
+
+impl ArtiPtTransport {
+    /// A managed transport: Arti launches `path` (with `arguments`) and
+    /// speaks the PT protocol to it. The binary is the user's to provide
+    /// and trust; this crate never bundles one.
+    pub fn managed(
+        protocols: Vec<String>,
+        path: PathBuf,
+        arguments: Vec<String>,
+        run_on_startup: bool,
+    ) -> Self {
+        Self {
+            protocols,
+            kind: ArtiPtTransportKind::Managed {
+                path,
+                arguments,
+                run_on_startup,
+            },
+        }
+    }
+
+    /// An unmanaged transport: Arti connects to a PT listener the user
+    /// already runs at `proxy_addr`. Callers must pass a loopback
+    /// address (the configuration layer enforces this).
+    pub const fn unmanaged(protocols: Vec<String>, proxy_addr: SocketAddr) -> Self {
+        Self {
+            protocols,
+            kind: ArtiPtTransportKind::Unmanaged { proxy_addr },
+        }
+    }
+
+    /// Protocol names this transport provides.
+    pub fn protocols(&self) -> &[String] {
+        &self.protocols
+    }
+
+    /// How Arti contacts this transport.
+    pub const fn kind(&self) -> &ArtiPtTransportKind {
+        &self.kind
+    }
+}
+
+impl fmt::Debug for ArtiPtTransport {
+    /// The managed binary's path is redacted; protocol names and the
+    /// loopback proxy address are not secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtiPtTransport")
+            .field("protocols", &self.protocols)
+            .field("kind", &self.kind)
+            .finish()
+    }
+}
+
+/// How Arti contacts a pluggable transport (see [`ArtiPtTransport`]).
+#[derive(Clone, PartialEq, Eq)]
+pub enum ArtiPtTransportKind {
+    /// Arti spawns and monitors the binary at `path`.
+    Managed {
+        path: PathBuf,
+        arguments: Vec<String>,
+        run_on_startup: bool,
+    },
+    /// Arti connects to an externally run listener at `proxy_addr`.
+    Unmanaged { proxy_addr: SocketAddr },
+}
+
+impl fmt::Debug for ArtiPtTransportKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Managed {
+                arguments,
+                run_on_startup,
+                ..
+            } => f
+                .debug_struct("Managed")
+                .field("path", &"<configured>")
+                .field("arguments", &arguments.len())
+                .field("run_on_startup", run_on_startup)
+                .finish(),
+            Self::Unmanaged { proxy_addr } => f
+                .debug_struct("Unmanaged")
+                .field("proxy_addr", proxy_addr)
+                .finish(),
+        }
     }
 }
 
@@ -330,7 +474,7 @@ impl ArtiBackend {
     }
 
     fn build_config(&self) -> Result<TorClientConfig, ArtiFailureKind> {
-        match &self.settings.state_dir {
+        let mut builder = match &self.settings.state_dir {
             Some(state_dir) => {
                 // Arti's supported, explicit-directory entry point. The
                 // cache directory lives inside the configured state
@@ -339,13 +483,76 @@ impl ArtiBackend {
                 std::fs::create_dir_all(state_dir).map_err(|_| ArtiFailureKind::Filesystem)?;
                 std::fs::create_dir_all(&cache_dir).map_err(|_| ArtiFailureKind::Filesystem)?;
                 TorClientConfigBuilder::from_directories(state_dir.clone(), cache_dir)
-                    .build()
-                    .map_err(|_| ArtiFailureKind::InvalidConfig)
             }
             // Arti's defaults: OS-conventional state/cache locations,
             // resolved by Arti itself (and its failure reported by kind).
-            None => Ok(TorClientConfig::default()),
+            None => TorClientConfig::builder(),
+        };
+        self.apply_bridge_config(&mut builder)?;
+        builder.build().map_err(|_| ArtiFailureKind::InvalidConfig)
+    }
+
+    /// Folds the configured bridge lines and pluggable transports into
+    /// Arti's `BridgesConfig`. Lines are parsed with Arti's own bridge-line
+    /// grammar; any parse failure is [`ArtiFailureKind::InvalidConfig`]
+    /// with no part of the line included. When bridges are configured,
+    /// Arti is told to *insist* on them (`BoolOrAuto::Explicit(true)`):
+    /// a bootstrap that cannot use them fails instead of silently
+    /// falling back to public relays, matching this transport's
+    /// no-silent-substitution rule. The in-process WebTunnel bridge is
+    /// never involved here (see the module docs and ADR 0008 §6).
+    fn apply_bridge_config(
+        &self,
+        builder: &mut TorClientConfigBuilder,
+    ) -> Result<(), ArtiFailureKind> {
+        let settings = &self.settings;
+        if settings.bridges.is_empty() && settings.pt_transports.is_empty() {
+            return Ok(());
         }
+        if settings.bridges.is_empty() {
+            // Transports without bridges would be silently inert in
+            // Arti (bridges are auto-enabled only when lines exist).
+            // Refuse the pointless configuration instead. The config
+            // schema rejects this too; this is defence in depth for
+            // direct API users.
+            return Err(ArtiFailureKind::InvalidConfig);
+        }
+        let bridges = builder.bridges();
+        bridges.enabled(BoolOrAuto::Explicit(true));
+        for line in &settings.bridges {
+            let parsed: BridgeConfigBuilder =
+                line.parse().map_err(|_| ArtiFailureKind::InvalidConfig)?;
+            bridges.bridges().push(parsed);
+        }
+        for transport in &settings.pt_transports {
+            let mut transport_builder = TransportConfigBuilder::default();
+            let mut protocols: Vec<PtTransportName> = Vec::with_capacity(transport.protocols.len());
+            for protocol in &transport.protocols {
+                let parsed: PtTransportName = protocol
+                    .parse()
+                    .map_err(|_| ArtiFailureKind::InvalidConfig)?;
+                protocols.push(parsed);
+            }
+            transport_builder.protocols(protocols);
+            match &transport.kind {
+                ArtiPtTransportKind::Managed {
+                    path,
+                    arguments,
+                    run_on_startup,
+                } => {
+                    transport_builder.path(CfgPath::new_literal(path.clone()));
+                    if !arguments.is_empty() {
+                        transport_builder.arguments(arguments.clone());
+                    }
+                    transport_builder.run_on_startup(*run_on_startup);
+                }
+                ArtiPtTransportKind::Unmanaged { proxy_addr } => {
+                    transport_builder.proxy_addr(*proxy_addr);
+                }
+            }
+            bridges.transports().push(transport_builder);
+        }
+        Ok(())
     }
 }
 
@@ -586,6 +793,107 @@ mod tests {
         assert!(debug.contains("<configured>"));
     }
 
+    #[test]
+    fn settings_redact_bridge_lines_and_pt_paths() {
+        let planted_line = "Bridge webtunnel 192.0.2.55:443 SECRETBRIDGEFINGERPRINT";
+        let planted_path = "planted-secret-pt-path";
+        let settings = ArtiSettings::new(None, 2).with_bridge_config(
+            vec![planted_line.to_string()],
+            vec![ArtiPtTransport::managed(
+                vec!["webtunnel".to_string()],
+                PathBuf::from(planted_path),
+                vec![],
+                false,
+            )],
+        );
+        assert_eq!(settings.bridge_count(), 1);
+        assert_eq!(settings.pt_transport_count(), 1);
+        let debug = format!("{settings:?}");
+        assert!(
+            !debug.contains("SECRETBRIDGEFINGERPRINT"),
+            "settings debug leaked the bridge line: {debug}"
+        );
+        assert!(
+            !debug.contains(planted_path),
+            "settings debug leaked the pt binary path: {debug}"
+        );
+    }
+
+    #[test]
+    fn build_config_accepts_bridges_and_pt_transports() {
+        // Building the configuration performs no network traffic and
+        // spawns nothing: managed binaries launch on demand inside
+        // bootstrap, which these tests never trigger. The obfs4 line is
+        // Arti's own documentation example (fictitious, well-formed).
+        let backend = ArtiBackend::new(
+            ArtiSettings::new(None, 1).with_bridge_config(
+                vec!["Bridge obfs4 192.0.2.55:38114 316E643333645F6D79216558614D3931657A5F5F cert=YXJlIGZyZXF1ZW50bHkgZnVsbCBvZiBsaXR0bGUgbWVzc2FnZXMgeW91IGNhbiBmaW5kLg iat-mode=0".into()],
+                vec![ArtiPtTransport::managed(
+                    vec!["obfs4".into()],
+                    PathBuf::from("/bin/true"),
+                    vec![],
+                    false,
+                )],
+            ),
+        )
+        .expect("backend");
+        backend.build_config().expect("managed config builds");
+        drop(backend);
+
+        // Unmanaged loopback form, with a WebTunnel-shaped bridge line.
+        let backend = ArtiBackend::new(
+            ArtiSettings::new(None, 1).with_bridge_config(
+                vec!["Bridge webtunnel 192.0.2.55:443 0123456789ABCDEF0123456789ABCDEF01234567 url=https://example.invalid/tunnel ver=1.0.0".into()],
+                vec![ArtiPtTransport::unmanaged(
+                    vec!["webtunnel".into()],
+                    "127.0.0.1:11080".parse().expect("loopback addr"),
+                )],
+            ),
+        )
+        .expect("backend");
+        backend.build_config().expect("unmanaged config builds");
+        drop(backend);
+    }
+
+    #[test]
+    fn build_config_rejects_unparseable_bridge_lines_without_echoing() {
+        let planted = "planted-bridge-secret-garbage";
+        let backend = ArtiBackend::new(ArtiSettings::new(None, 1).with_bridge_config(
+            vec![format!("Bridge obfs4 not-an-address {planted}")],
+            vec![],
+        ))
+        .expect("backend");
+        assert!(matches!(
+            backend.build_config(),
+            Err(ArtiFailureKind::InvalidConfig)
+        ));
+        let error = backend.init().expect_err("init must fail");
+        let text = error.to_string();
+        assert!(
+            !text.contains(planted),
+            "error echoed the bridge line: {text}"
+        );
+    }
+
+    #[test]
+    fn build_config_rejects_transports_without_bridges() {
+        // Arti would silently ignore transports when no bridges are
+        // configured; the backend refuses instead (see
+        // `apply_bridge_config`). The config schema rejects this too.
+        let backend = ArtiBackend::new(ArtiSettings::new(None, 1).with_bridge_config(
+            vec![],
+            vec![ArtiPtTransport::unmanaged(
+                vec!["webtunnel".into()],
+                "127.0.0.1:11080".parse().expect("loopback addr"),
+            )],
+        ))
+        .expect("backend");
+        assert!(matches!(
+            backend.build_config(),
+            Err(ArtiFailureKind::InvalidConfig)
+        ));
+    }
+
     /// A unique empty directory under the OS temp dir, removed on drop.
     struct TempDir(PathBuf);
     impl TempDir {
@@ -745,6 +1053,70 @@ mod tests {
         // bounds the whole establishment, exactly as under `run`.
         let deadline = Instant::now() + Duration::from_secs(180);
         let mut stream = open(&backend, &destination, deadline).expect("real Tor stream");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("read timeout");
+        stream
+            .write_all(b"GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+            .expect("write request");
+        let mut buf = [0u8; 64];
+        let n = stream.read(&mut buf).expect("read response");
+        assert!(n > 0, "destination sent no bytes");
+        assert!(
+            buf[..n].windows(4).any(|w| w == b"HTTP"),
+            "response does not look like HTTP"
+        );
+    }
+
+    /// Live bridge smoke test, manual only: Arti over a real bridge
+    /// through a real pluggable-transport binary the operator provides.
+    /// The bridge line is a secret supplied by environment, never by
+    /// repository files or CI:
+    ///
+    /// - `PIYAZCHE_LIVE_ARTI_BRIDGE_LINE`: one torrc-style bridge line.
+    /// - `PIYAZCHE_LIVE_ARTI_PT_PATH`: absolute path to the PT binary;
+    ///   for a WebTunnel bridge this must be a WebTunnel-capable PT
+    ///   client binary (this crate bundles none).
+    /// - `PIYAZCHE_LIVE_ARTI_PT_PROTOCOL`: the protocol name the bridge
+    ///   line uses (default `webtunnel`).
+    ///
+    /// Run explicitly, for example:
+    /// `PIYAZCHE_LIVE_ARTI_BRIDGE_LINE='Bridge webtunnel …' \
+    ///  PIYAZCHE_LIVE_ARTI_PT_PATH=/absolute/path/to/pt-binary \
+    ///  cargo test -p piyazche-net --features arti-transport -- --ignored live_stream_over_a_bridge`
+    #[test]
+    #[ignore = "live bridge Tor test; needs operator-provided bridge line and PT binary via env"]
+    fn live_stream_over_a_bridge_reaches_a_real_destination() {
+        let bridge_line = std::env::var("PIYAZCHE_LIVE_ARTI_BRIDGE_LINE")
+            .expect("set PIYAZCHE_LIVE_ARTI_BRIDGE_LINE to a torrc-style bridge line");
+        let pt_path = std::env::var("PIYAZCHE_LIVE_ARTI_PT_PATH")
+            .expect("set PIYAZCHE_LIVE_ARTI_PT_PATH to an absolute PT binary path");
+        let protocol = std::env::var("PIYAZCHE_LIVE_ARTI_PT_PROTOCOL")
+            .unwrap_or_else(|_| "webtunnel".to_string());
+        let state = TempDir::new("live-bridge");
+        let backend = ArtiBackend::new(
+            ArtiSettings::new(Some(state.path().clone()), 2).with_bridge_config(
+                vec![bridge_line],
+                vec![ArtiPtTransport::managed(
+                    vec![protocol],
+                    PathBuf::from(pt_path),
+                    vec![],
+                    false,
+                )],
+            ),
+        )
+        .expect("backend");
+        backend.init().expect("init constructs the client");
+        let destination = Destination {
+            host: Host::Domain("example.com".into()),
+            port: 80,
+        };
+        // Bridge bootstrap can be slow; the deadline bounds the whole
+        // establishment exactly as under `run`. Failure here is honest
+        // evidence about the bridge/PT path, never about plumbing.
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut stream =
+            open(&backend, &destination, deadline).expect("real Tor stream over bridge");
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .expect("read timeout");

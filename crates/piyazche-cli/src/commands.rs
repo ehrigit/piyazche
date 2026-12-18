@@ -44,7 +44,7 @@ pub(crate) const LIMITATIONS: &[&str] = &[
     "Direct TCP is not circumvention. Path selection runs under `run` with manual, prefer, and auto policies; `status` shows a dry-run decision.",
     "WebTunnel is an in-process WebSocket-over-TLS bridge selected with selection.preferred = \"webtunnel\"; it signals the destination in the Upgrade Host header and is not the external WebTunnel executable adapter.",
     "The Snowflake transport is not implemented; enabling it is refused, never simulated.",
-    "Tor (Arti) is optional (`--features arti-transport`) and off by default; it is never enabled implicitly, and the in-process WebTunnel bridge is not supplied to Arti as a Tor bridge.",
+    "Tor (Arti) is optional (`--features arti-transport`) and off by default; it is never enabled implicitly, and the in-process WebTunnel bridge is not supplied to Arti as a Tor bridge. Arti bridges and pluggable transports are configured separately under transports.arti and need a user-provided PT binary or listener.",
     "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
     "Health probes run only under `run`, bounded by health.connect_timeout_ms; `check` bind-tests the local listener only and never probes.",
     "Adaptive fallback happens only before application data flows; there is no mid-stream path migration once a relay starts.",
@@ -980,6 +980,40 @@ fn dropped_strategy_count(plan: &ExecutionPlan) -> usize {
 
 /// The exit category for a refused plan. Invalid parameters are a configuration
 /// problem. Anything else is a feature this build cannot run.
+/// Maps validated `[transports.arti]` pluggable-transport entries onto
+/// net-crate settings. Configuration validation has already enforced the
+/// managed/unmanaged pairing and the loopback rule, so failures here are
+/// unreachable in practice; they are still funnelled into a sanitized
+/// configuration error by the caller — never a panic, never an echoed
+/// configured value.
+#[cfg(feature = "arti-transport")]
+fn map_arti_pt_transports(
+    transports: &[piyazche_config::ArtiPtTransportConfig],
+) -> Result<Vec<piyazche_net::outbound::ArtiPtTransport>, ()> {
+    let mut mapped = Vec::with_capacity(transports.len());
+    for transport in transports {
+        let protocols = transport.protocols.clone();
+        let mapped_transport = match (&transport.path, &transport.proxy_addr) {
+            (Some(path), None) => piyazche_net::outbound::ArtiPtTransport::managed(
+                protocols,
+                std::path::PathBuf::from(path),
+                transport.arguments.clone(),
+                transport.run_on_startup,
+            ),
+            (None, Some(proxy_addr)) => {
+                let addr: SocketAddr = proxy_addr.parse().map_err(|_| ())?;
+                if !addr.ip().is_loopback() {
+                    return Err(());
+                }
+                piyazche_net::outbound::ArtiPtTransport::unmanaged(protocols, addr)
+            }
+            (Some(_), Some(_)) | (None, None) => return Err(()),
+        };
+        mapped.push(mapped_transport);
+    }
+    Ok(mapped)
+}
+
 fn refusal_category(issues: &[Issue]) -> ErrorCategory {
     if issues
         .iter()
@@ -1069,15 +1103,23 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
     #[cfg(feature = "arti-transport")]
     let arti_backend: Option<Arc<piyazche_net::outbound::ArtiBackend>> =
         if config.transports.arti.enabled {
+            let arti_config = &config.transports.arti;
+            let pt_transports = match map_arti_pt_transports(&arti_config.pt_transports) {
+                Ok(transports) => transports,
+                Err(()) => {
+                    sink.emit(LogLevel::Error, "config.arti_unusable", &[]);
+                    write_line(
+                        sink.writer(),
+                        "piyazche: arti pluggable transport configuration cannot be used",
+                    );
+                    return ErrorCategory::Config.exit_code();
+                }
+            };
             let settings = piyazche_net::outbound::ArtiSettings::new(
-                config
-                    .transports
-                    .arti
-                    .state_dir
-                    .as_ref()
-                    .map(std::path::PathBuf::from),
-                usize::try_from(config.transports.arti.worker_threads).unwrap_or(1),
-            );
+                arti_config.state_dir.as_ref().map(std::path::PathBuf::from),
+                usize::try_from(arti_config.worker_threads).unwrap_or(1),
+            )
+            .with_bridge_config(arti_config.bridges.clone(), pt_transports);
             let backend = match piyazche_net::outbound::ArtiBackend::new(settings) {
                 Ok(backend) => Arc::new(backend),
                 Err(error) => {

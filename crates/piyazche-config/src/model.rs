@@ -1,5 +1,6 @@
 //! Typed configuration model. Defaults are defined once, in [`Default`].
 
+use std::fmt;
 use std::net::IpAddr;
 
 use piyazche_core::{LogFormat, LogLevel};
@@ -189,10 +190,12 @@ pub const DEFAULT_ARTI_WORKER_THREADS: u32 = 2;
 /// Disabled by default; enabling it never happens implicitly. It is
 /// implemented only in builds compiled with the `arti-transport` feature —
 /// a build without that feature refuses an enabled Arti transport instead
-/// of ignoring it. Only options the implementation actually supports are
-/// exposed: there is no bridge, pluggable-transport, or proxy key, because
-/// none is implemented (see ADR 0008).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// of ignoring it. Bridges and pluggable transports are configured
+/// through Arti's own supported boundary (`bridges` lines and
+/// `[[transports.arti.pt_transports]]` entries; see ADR 0008 §6). The
+/// in-process WebTunnel bridge is a separate path and is never supplied
+/// to Arti.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ArtiConfig {
     pub enabled: bool,
     /// Absolute state directory for Arti's persistent state. When unset,
@@ -201,6 +204,15 @@ pub struct ArtiConfig {
     pub state_dir: Option<String>,
     /// Tokio worker threads owned by the Arti backend, 1..=16.
     pub worker_threads: u32,
+    /// Arti bridge lines, verbatim (torrc `Bridge …` form). These are
+    /// secrets: they are never logged, echoed in errors, or shown in
+    /// status/diagnostics. Arti parses them when the backend is built.
+    pub bridges: Vec<String>,
+    /// Pluggable transports Arti may use for the configured bridges.
+    /// Each entry is either managed (Arti spawns the binary at `path`)
+    /// or unmanaged (`proxy_addr`: Arti connects to a listener the user
+    /// runs themselves, loopback only).
+    pub pt_transports: Vec<ArtiPtTransportConfig>,
 }
 
 impl Default for ArtiConfig {
@@ -209,7 +221,75 @@ impl Default for ArtiConfig {
             enabled: false,
             state_dir: None,
             worker_threads: DEFAULT_ARTI_WORKER_THREADS,
+            bridges: Vec::new(),
+            pt_transports: Vec::new(),
         }
+    }
+}
+
+impl fmt::Debug for ArtiConfig {
+    /// Redacted on purpose: bridge lines are secrets and the state
+    /// directory may sit under a personal path, so neither may reach
+    /// logs or diagnostics through `Debug`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtiConfig")
+            .field("enabled", &self.enabled)
+            .field(
+                "state_dir",
+                &if self.state_dir.is_some() {
+                    "<configured>"
+                } else {
+                    "<arti-default>"
+                },
+            )
+            .field("worker_threads", &self.worker_threads)
+            .field("bridges", &format!("<{} lines>", self.bridges.len()))
+            .field("pt_transports", &self.pt_transports)
+            .finish()
+    }
+}
+
+/// One `[[transports.arti.pt_transports]]` entry: a pluggable transport
+/// Arti can use to reach bridges. Exactly one of `path` (managed: Arti
+/// launches and monitors that binary) and `proxy_addr` (unmanaged: a
+/// loopback listener run by the user) must be set; validation enforces
+/// the pairing.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ArtiPtTransportConfig {
+    /// Transport protocol names this entry provides (e.g. `webtunnel`).
+    /// A name must match the transport a bridge line uses.
+    pub protocols: Vec<String>,
+    /// Absolute path to the pluggable-transport binary (managed form).
+    pub path: Option<String>,
+    /// Loopback `host:port` of an externally run transport (unmanaged
+    /// form). Non-loopback addresses are rejected.
+    pub proxy_addr: Option<String>,
+    /// Command-line arguments for the managed binary. Managed form only.
+    pub arguments: Vec<String>,
+    /// Launch the managed binary at startup instead of on demand.
+    /// Managed form only.
+    pub run_on_startup: bool,
+}
+
+impl fmt::Debug for ArtiPtTransportConfig {
+    /// The binary path is redacted (it is a filesystem path the user may
+    /// consider private); the loopback proxy address is not a secret and
+    /// is shown.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ArtiPtTransportConfig")
+            .field("protocols", &self.protocols)
+            .field(
+                "path",
+                &if self.path.is_some() {
+                    "<configured>"
+                } else {
+                    "<none>"
+                },
+            )
+            .field("proxy_addr", &self.proxy_addr)
+            .field("arguments", &self.arguments.len())
+            .field("run_on_startup", &self.run_on_startup)
+            .finish()
     }
 }
 
