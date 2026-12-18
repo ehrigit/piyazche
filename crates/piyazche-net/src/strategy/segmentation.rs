@@ -503,11 +503,18 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         writes: Vec<Vec<u8>>,
+        /// When set, notified as soon as the first write lands, so a test
+        /// can act at that exact moment instead of sleeping a guessed
+        /// interval and hoping the schedule cooperates.
+        first_write: Option<std::sync::mpsc::Sender<()>>,
     }
 
     impl Write for Recorder {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.writes.push(buf.to_vec());
+            if let Some(signal) = self.first_write.take() {
+                let _ = signal.send(());
+            }
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -830,12 +837,18 @@ mod tests {
         let record = client_hello_record(32, Some(64));
         let shutdown = Shutdown::new();
         let stopper = shutdown.clone();
-        // Stop while the delay before the second write is in progress.
+        // Stop while the delay before the second write is in progress:
+        // the recorder signals the first write, and the stopper requests
+        // shutdown at that moment rather than after a guessed sleep.
+        let (first_tx, first_rx) = std::sync::mpsc::channel::<()>();
         let handle = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
+            let _ = first_rx.recv();
             stopper.request();
         });
-        let mut writer = Recorder::default();
+        let mut writer = Recorder {
+            first_write: Some(first_tx),
+            ..Default::default()
+        };
         let result = apply_first_flight(
             &mut Cursor::new(record.clone()),
             &mut writer,
@@ -965,11 +978,17 @@ mod tests {
     fn shutdown_during_the_delay_stops_the_step() {
         let record = client_hello_record(0, Some(8));
         let mut reader = Cursor::new(record);
-        let mut writer = Recorder::default();
         let shutdown = Shutdown::new();
         let flag = shutdown.clone();
+        // Same synchronization as the sibling test: act on the first
+        // write's signal, not on a sleep that a loaded machine can miss.
+        let (first_tx, first_rx) = std::sync::mpsc::channel::<()>();
+        let mut writer = Recorder {
+            first_write: Some(first_tx),
+            ..Default::default()
+        };
         let stopper = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(60));
+            let _ = first_rx.recv();
             flag.request();
         });
         let started = Instant::now();

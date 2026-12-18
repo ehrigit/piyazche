@@ -137,7 +137,18 @@ fn client_session(port: u16, echo: u16, gate: Sender<()>) -> u16 {
 
     let mut second = connect_with_retry(port);
     let bad_code = socks_connect(&mut second, PLANTED_BAD_HOST, 9);
-    assert!(bad_code <= 7, "illegal SOCKS5 reply code {bad_code}");
+    // Two honest outcomes exist, and the environment decides between
+    // them: a resolver answering NXDOMAIN (the RFC 6761 behaviour for
+    // `.invalid`) fails the connect as host-unreachable (reply 4), while
+    // a resolver that answers for the name anyway — observed on the
+    // owner's Termux device — may let the connect succeed (reply 0).
+    // Anything else would be a wrong error mapping. The actual code is
+    // in the failure message so the environment is visible; the reply
+    // mapping itself is covered deterministically by unit tests.
+    assert!(
+        matches!(bad_code, 0 | 4),
+        "bad-host reply {bad_code}: expected success (0, resolver answered)          or host-unreachable (4, resolver refused the name)"
+    );
     drop(second);
 
     let refused_port = free_port();

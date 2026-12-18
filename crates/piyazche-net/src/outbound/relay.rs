@@ -226,7 +226,8 @@ fn uplink(
     let _ = upstream.set_nodelay(true);
 
     let mut reader: &TcpStream = client;
-    let mut writer = PolledWriter::new(upstream, idle, shutdown);
+    let mut upstream = upstream;
+    let mut writer = PolledWriter::new(&mut upstream, idle, shutdown);
     let step = apply_first_flight(&mut reader, &mut writer, spec.settings, spec.wait, shutdown);
     let outcome = step.outcome;
 
@@ -319,15 +320,19 @@ fn most_severe(a: EndReason, b: EndReason) -> EndReason {
 /// A write that makes no progress for `idle` fails with `TimedOut`. A write
 /// that is interrupted by shutdown fails with `ConnectionAborted`. Partial
 /// progress resets the stall clock.
-struct PolledWriter<'a> {
-    stream: &'a TcpStream,
+///
+/// Generic over the destination so tests can substitute a deterministic
+/// stalling writer for a real socket (whose buffer sizes vary by platform
+/// and would otherwise decide whether a stall happens at all).
+struct PolledWriter<'a, W: Write + ?Sized> {
+    stream: &'a mut W,
     idle: Duration,
     shutdown: &'a Shutdown,
     stalled_since: Instant,
 }
 
-impl<'a> PolledWriter<'a> {
-    fn new(stream: &'a TcpStream, idle: Duration, shutdown: &'a Shutdown) -> Self {
+impl<'a, W: Write + ?Sized> PolledWriter<'a, W> {
+    fn new(stream: &'a mut W, idle: Duration, shutdown: &'a Shutdown) -> Self {
         Self {
             stream,
             idle,
@@ -337,7 +342,7 @@ impl<'a> PolledWriter<'a> {
     }
 }
 
-impl Write for PolledWriter<'_> {
+impl<W: Write + ?Sized> Write for PolledWriter<'_, W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         loop {
             if self.shutdown.is_requested() {
@@ -346,8 +351,7 @@ impl Write for PolledWriter<'_> {
                     "shutdown requested",
                 ));
             }
-            let mut stream: &TcpStream = self.stream;
-            match stream.write(buffer) {
+            match self.stream.write(buffer) {
                 Ok(n) => {
                     self.stalled_since = Instant::now();
                     return Ok(n);
@@ -398,7 +402,8 @@ fn pump(
                 return finish(bytes, EndReason::Completed);
             }
             Ok(n) => {
-                let mut writer = PolledWriter::new(destination, idle, shutdown);
+                let mut destination = destination;
+                let mut writer = PolledWriter::new(&mut destination, idle, shutdown);
                 let (wrote, result) = write_counted(&mut writer, &buffer[..n]);
                 bytes += wrote;
                 match result {
@@ -460,24 +465,44 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
+    /// Fills the socket until writes make no progress for a full second.
+    ///
+    /// A peer that never reads eventually closes its window and the send
+    /// buffer fills; until then, kernel autotuning may keep accepting
+    /// bytes in bursts separated by stalls. A couple of refusals in a row
+    /// are therefore not proof of a full socket (autotuning defeated that
+    /// assumption on a real device): only a second without a single
+    /// accepted byte proves the buffers are full and the window closed.
+    /// The guard keeps a pathological kernel from absorbing unbounded
+    /// test data.
     fn fill_until_full(mut stream: &TcpStream) -> u64 {
         const CHUNK: usize = 16 * 1024;
         const GUARD: u64 = 512 * 1024 * 1024;
+        const QUIET: Duration = Duration::from_secs(1);
         let chunk = [0x33u8; CHUNK];
         let mut accepted = 0u64;
-        let mut refusals = 0;
-        while refusals < 2 {
-            assert!(accepted < GUARD, "the kernel never refused a write");
+        let mut last_progress = Instant::now();
+        loop {
+            assert!(
+                accepted < GUARD,
+                "the kernel kept accepting writes for over {GUARD} bytes; refusing to fill further"
+            );
             match stream.write(&chunk) {
-                Ok(0) => refusals += 1,
+                Ok(0) => {
+                    if last_progress.elapsed() >= QUIET {
+                        break;
+                    }
+                }
                 Ok(n) => {
                     accepted += n as u64;
-                    refusals = 0;
+                    last_progress = Instant::now();
                 }
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
-                    refusals += 1;
+                    if last_progress.elapsed() >= QUIET {
+                        break;
+                    }
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) => panic!("the fill write failed: {error}"),
@@ -514,7 +539,8 @@ mod tests {
         let filled = fill_until_full(&sender);
         let payload = vec![0x33u8; 8 * 1024 * 1024];
 
-        let mut writer = PolledWriter::new(&sender, Duration::from_millis(300), &shutdown);
+        let mut sender = sender;
+        let mut writer = PolledWriter::new(&mut sender, Duration::from_millis(300), &shutdown);
         let (accepted, result) = write_counted(&mut writer, &payload);
         let error = result.expect_err("a stalled peer must fail the write");
         assert_eq!(error.kind(), ErrorKind::TimedOut);
@@ -550,7 +576,8 @@ mod tests {
             let _ = ready_rx.recv();
             stopper.request();
         });
-        let mut writer = PolledWriter::new(&sender, Duration::from_secs(60), &shutdown);
+        let mut sender = sender;
+        let mut writer = PolledWriter::new(&mut sender, Duration::from_secs(60), &shutdown);
         ready_tx.send(()).unwrap();
         let started = Instant::now();
         let (accepted, result) = write_counted(&mut writer, &payload);
@@ -568,5 +595,94 @@ mod tests {
             received.len() as u64,
             "the count must equal the bytes that really arrived"
         );
+    }
+    /// A `Write` double with a fixed acceptance budget: once the budget is
+    /// spent it refuses every write forever, exactly like a socket whose
+    /// peer has stopped reading. It also signals the first refusal, so a
+    /// test can request shutdown at the precise moment the writer is
+    /// stalled — no sleeps and no kernel-buffer assumptions.
+    struct StallWriter {
+        budget: usize,
+        accepted: Vec<u8>,
+        stalled: Option<mpsc::Sender<()>>,
+    }
+
+    impl StallWriter {
+        fn new(budget: usize) -> Self {
+            Self {
+                budget,
+                accepted: Vec::new(),
+                stalled: None,
+            }
+        }
+    }
+
+    impl Write for StallWriter {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            let room = self.budget.saturating_sub(self.accepted.len());
+            if room == 0 {
+                if let Some(signal) = self.stalled.take() {
+                    let _ = signal.send(());
+                }
+                return Err(io::Error::new(ErrorKind::WouldBlock, "stalled"));
+            }
+            let accepted = room.min(buffer.len());
+            self.accepted.extend_from_slice(&buffer[..accepted]);
+            Ok(accepted)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stalled_write_double_fails_by_idle_with_an_exact_count() {
+        // The stall is guaranteed by the double, on every platform: the
+        // only timing here is the writer's own idle bound, which is the
+        // contract under test.
+        let shutdown = Shutdown::new();
+        let mut stall = StallWriter::new(1_000);
+        let payload = vec![0x33u8; 8192];
+        let mut writer = PolledWriter::new(&mut stall, Duration::from_millis(300), &shutdown);
+        let started = Instant::now();
+        let (accepted, result) = write_counted(&mut writer, &payload);
+        let error = result.expect_err("a stalled writer must fail the write");
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert_eq!(accepted, 1_000, "exactly the accepted prefix is counted");
+        assert_eq!(stall.accepted.len(), 1_000);
+        assert!(
+            stall.accepted.iter().all(|&b| b == 0x33),
+            "bytes must be unchanged"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "the idle bound must elapse before the failure"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn shutdown_interrupts_a_stalled_write_double_promptly() {
+        // The double reports the exact moment it stalls; the stopper
+        // requests shutdown then, so no timing is guessed.
+        let shutdown = Shutdown::new();
+        let (stalled_tx, stalled_rx) = mpsc::channel::<()>();
+        let mut stall = StallWriter::new(0);
+        stall.stalled = Some(stalled_tx);
+        let stopper = shutdown.clone();
+        let handle = thread::spawn(move || {
+            let _ = stalled_rx.recv();
+            stopper.request();
+        });
+        let mut writer = PolledWriter::new(&mut stall, Duration::from_secs(60), &shutdown);
+        let started = Instant::now();
+        let (accepted, result) = write_counted(&mut writer, &[0u8; 8192]);
+        handle.join().unwrap();
+        let error = result.expect_err("shutdown must end the stalled write");
+        assert_eq!(error.kind(), ErrorKind::ConnectionAborted);
+        assert_eq!(accepted, 0);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(write_end(&error, &shutdown), EndReason::Shutdown);
     }
 }

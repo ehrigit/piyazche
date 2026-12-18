@@ -109,6 +109,7 @@ struct Running {
     child: Child,
     first_line: mpsc::Receiver<String>,
     stderr: Arc<Mutex<String>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -123,7 +124,7 @@ impl Running {
 
         let (line_tx, first_line) = mpsc::channel();
         let stdout = child.stdout.take().unwrap();
-        thread::spawn(move || {
+        let stdout_reader = thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
             if reader.read_line(&mut line).is_ok() {
@@ -137,7 +138,7 @@ impl Running {
         let captured = Arc::new(Mutex::new(String::new()));
         let mut err_pipe = child.stderr.take().unwrap();
         let sink = Arc::clone(&captured);
-        thread::spawn(move || {
+        let stderr_reader = thread::spawn(move || {
             let mut text = String::new();
             let _ = err_pipe.read_to_string(&mut text);
             *sink.lock().unwrap() = text;
@@ -147,6 +148,7 @@ impl Running {
             child,
             first_line,
             stderr: captured,
+            readers: vec![stdout_reader, stderr_reader],
         }
     }
 
@@ -172,8 +174,11 @@ impl Running {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
-                // Let the stderr reader finish.
-                thread::sleep(Duration::from_millis(50));
+                // The reader threads end when the pipes close at exit;
+                // joining them guarantees all output was captured.
+                for reader in std::mem::take(&mut self.readers) {
+                    let _ = reader.join();
+                }
                 let text = self.stderr.lock().unwrap().clone();
                 return (status.code().unwrap_or(-1), text);
             }
