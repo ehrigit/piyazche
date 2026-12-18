@@ -1,5 +1,9 @@
 # piyazche — final project completion report
 
+> **Superseded in part (Phase 8):** the WebTunnel transport is now implemented
+> as an in-process bridge — see `docs/reports/phase-8-webtunnel-transport.md`.
+> This report records the pre-Phase-8 state.
+
 ## Outcome: PROJECT NOT CLOSED
 
 One or more mandatory Phase 7 acceptance criteria are unsatisfied or unverified. The

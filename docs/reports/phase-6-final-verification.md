@@ -1,5 +1,9 @@
 # Phase 6 — Final verification report
 
+> **Superseded in part (Phase 8):** WebTunnel is now implemented and verified on
+> Linux x86_64 — see `docs/reports/phase-8-webtunnel-transport.md`. This report
+> records the Phase 6 state.
+
 ## Status: BLOCKED. Measurement and test verification could not run in this session.
 
 Phase 6 requires compiled tests, Clippy, the x86_64 build, a benchmark run, and
