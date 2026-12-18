@@ -40,6 +40,14 @@ pub const PREFERRED_REQUIRED: &str = "mode `manual` or `prefer` requires selecti
 pub const WEBTUNNEL_PATH: &str = "transports.webtunnel";
 /// The `selection.preferred` value that selects the webtunnel transport.
 pub const WEBTUNNEL_PREFERRED: &str = "webtunnel";
+/// The configuration path of the Arti transport.
+pub const ARTI_PATH: &str = "transports.arti";
+/// The `selection.preferred` value that selects the Arti transport.
+pub const ARTI_PREFERRED: &str = "arti";
+/// Whether this build contains the Arti backend at all. An enabled Arti
+/// transport in a build without it is refused under either policy, never
+/// silently substituted (the same rule as any unimplemented transport).
+pub const ARTI_COMPILED_IN: bool = cfg!(feature = "arti-transport");
 /// Fixed text for a strategy that needs a capability the path lacks.
 pub const MISSING_CAPABILITY: &str =
     "the transport does not provide a capability this strategy requires";
@@ -256,7 +264,8 @@ impl ExecutionPlan {
 /// 1. A transport this build does not implement is refused under either
 ///    policy; it is never started or simulated.
 /// 2. `manual` and `prefer` take their initial transport from
-///    `selection.preferred`: `webtunnel` names the tunnel, anything else
+///    `selection.preferred`: `webtunnel` names the tunnel and `arti`
+///    names the Arti transport (when compiled in), anything else
 ///    (an endpoint id or `direct`) plans direct TCP. A missing preferred
 ///    path under these modes refuses the plan (configuration validation
 ///    refuses it first; this is defence in depth).
@@ -265,10 +274,14 @@ impl ExecutionPlan {
 ///    pool, with a human-readable reason for every decision.
 /// 4. With no enabled transport the plan is direct TCP, exactly as before.
 fn select_transport(settings: &CoordinationSettings) -> Result<Transport, Vec<Issue>> {
+    // A transport path is "known" when this build implements it: webtunnel
+    // always; Arti only with the `arti-transport` feature. Anything else
+    // (snowflake, or Arti without the feature) refuses the plan.
+    let known = |path: &str| path == WEBTUNNEL_PATH || (ARTI_COMPILED_IN && path == ARTI_PATH);
     let mut issues: Vec<Issue> = settings
         .enabled_transports
         .iter()
-        .filter(|&&path| path != WEBTUNNEL_PATH)
+        .filter(|&&path| !known(path))
         .map(|&path| Issue {
             subject: Subject::Transport(path),
             kind: IssueKind::Unsupported,
@@ -279,7 +292,9 @@ fn select_transport(settings: &CoordinationSettings) -> Result<Transport, Vec<Is
         return Err(issues);
     }
     let tunnel_enabled = settings.enabled_transports.contains(&WEBTUNNEL_PATH);
+    let arti_enabled = settings.enabled_transports.contains(&ARTI_PATH);
     let wants_tunnel = settings.preferred.as_deref() == Some(WEBTUNNEL_PREFERRED);
+    let wants_arti = settings.preferred.as_deref() == Some(ARTI_PREFERRED);
     let transport = match settings.mode {
         SelectionMode::Auto => Transport::Direct,
         SelectionMode::Manual | SelectionMode::Prefer => {
@@ -295,6 +310,8 @@ fn select_transport(settings: &CoordinationSettings) -> Result<Transport, Vec<Is
             // rather than pretending a tunnel exists.
             if wants_tunnel && tunnel_enabled {
                 Transport::WebTunnel
+            } else if wants_arti && arti_enabled && ARTI_COMPILED_IN {
+                Transport::Arti
             } else {
                 Transport::Direct
             }
@@ -393,11 +410,16 @@ pub(crate) fn build_with(
         None
     };
 
+    // An alternative path exists when another implemented transport is
+    // enabled: webtunnel, or Arti in a build that compiles it. Arti
+    // without the feature was already refused above, so it never counts.
+    let alternative_enabled = settings.enabled_transports.contains(&WEBTUNNEL_PATH)
+        || (ARTI_COMPILED_IN && settings.enabled_transports.contains(&ARTI_PATH));
     let fallback = if settings.mode == SelectionMode::Manual {
         // Manual mode pins one path by configuration; the plan states that
         // even if a caller passes an enabled fallback rule.
         Fallback::Disabled
-    } else if settings.enabled_transports.contains(&WEBTUNNEL_PATH) {
+    } else if alternative_enabled {
         if settings.fallback.enabled && settings.fallback.max_attempts > 0 {
             Fallback::Bounded(settings.fallback.max_attempts)
         } else {
@@ -665,6 +687,47 @@ mod tests {
         assert_eq!(plan.fallback(), Fallback::Disabled);
         // Selection does not change strategy behaviour.
         assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
+    }
+
+    #[test]
+    fn arti_is_selected_only_when_compiled_in_enabled_and_preferred() {
+        let mut s = settings(vec![seg()], UnsupportedPolicy::Reject);
+        s.mode = SelectionMode::Manual;
+        s.enabled_transports = vec![ARTI_PATH];
+        s.preferred = Some(ARTI_PREFERRED.to_string());
+        if ARTI_COMPILED_IN {
+            let plan = ExecutionPlan::build(&s).expect("arti manual plan");
+            assert_eq!(plan.transport(), Transport::Arti);
+            assert_eq!(plan.connection_plan().transport, Transport::Arti);
+            assert_eq!(plan.fallback(), Fallback::Disabled);
+            assert_eq!(plan.applied(), &[StrategyId::Segmentation]);
+        } else {
+            // Without the feature, an enabled Arti transport is refused
+            // under either policy — never ignored, never planned direct.
+            let issues = ExecutionPlan::build(&s).unwrap_err();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].subject, Subject::Transport(ARTI_PATH));
+            assert_eq!(issues[0].kind, IssueKind::Unsupported);
+            let mut degraded = s.clone();
+            degraded.policy = UnsupportedPolicy::Degrade;
+            assert!(ExecutionPlan::build(&degraded).is_err());
+        }
+    }
+
+    #[test]
+    fn arti_enabled_under_auto_is_a_pool_candidate_with_bounded_fallback() {
+        let mut s = settings(vec![], UnsupportedPolicy::Reject);
+        s.enabled_transports = vec![ARTI_PATH];
+        if ARTI_COMPILED_IN {
+            // auto still plans the deterministic default; the runtime
+            // selector considers Arti per connection, and the plan states
+            // bounded fallback because an alternative path exists.
+            let plan = ExecutionPlan::build(&s).expect("arti auto plan");
+            assert_eq!(plan.transport(), Transport::Direct);
+            assert_eq!(plan.fallback(), Fallback::Bounded(2));
+        } else {
+            assert!(ExecutionPlan::build(&s).is_err());
+        }
     }
 
     #[test]

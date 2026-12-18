@@ -10,8 +10,8 @@ use piyazche_core::{LogFormat, LogLevel};
 
 use crate::error::{ConfigError, ConfigErrorKind};
 use crate::model::{
-    Config, Diagnostics, Endpoint, Health, Inbound, Logging, Outbound, PaddingConfig, Paths,
-    SegmentationConfig, Selection, SelectionMode, Socks5, Strategies, ToggleConfig,
+    ArtiConfig, Config, Diagnostics, Endpoint, Health, Inbound, Logging, Outbound, PaddingConfig,
+    Paths, SegmentationConfig, Selection, SelectionMode, Socks5, Strategies, ToggleConfig,
     TransportConfig, Transports, UnsupportedCombination, UploadPolicy, WebTunnelConfig,
     CONFIG_VERSION,
 };
@@ -284,12 +284,34 @@ fn transports(root: &mut Section) -> Result<Transports, ConfigError> {
         .section("transports")?
         .unwrap_or_else(|| Section::empty("transports"));
     let webtunnel = webtunnel(&mut s)?;
+    let arti = arti(&mut s)?;
     let snowflake = transport(&mut s, "snowflake")?;
     s.finish()?;
     Ok(Transports {
         webtunnel,
+        arti,
         snowflake,
     })
+}
+
+/// `[transports.arti]`: the optional Arti Tor transport. Only the keys the
+/// implementation honours exist here; bridges, pluggable transports, and
+/// proxies are not configurable, so such keys are rejected as unknown
+/// rather than silently ignored.
+fn arti(parent: &mut Section) -> Result<ArtiConfig, ConfigError> {
+    let defaults = ArtiConfig::default();
+    let mut s = parent
+        .section("arti")?
+        .unwrap_or_else(|| Section::empty("transports.arti"));
+    let arti = ArtiConfig {
+        enabled: s.flag("enabled")?.unwrap_or(defaults.enabled),
+        state_dir: s.text("state_dir")?,
+        worker_threads: s
+            .ranged("worker_threads", limits::ARTI_WORKER_THREADS)?
+            .unwrap_or(defaults.worker_threads),
+    };
+    s.finish()?;
+    Ok(arti)
 }
 
 /// `[transports.webtunnel]`: the in-process bridge. No `executable` key

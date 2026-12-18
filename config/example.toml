@@ -48,7 +48,7 @@ cooldown_secs = 30             # 0..=3600
 # Directly configured destinations. Not used by the Phase 2 direct engine;
 # probing and selecting among them arrives later.
 [[endpoints]]
-id = "example-direct"          # 1-64 ASCII letters, digits, '-' or '_'; "webtunnel" and "snowflake" are reserved
+id = "example-direct"          # 1-64 ASCII letters, digits, '-' or '_'; "webtunnel", "snowflake", "arti" are reserved
 host = "192.0.2.10"            # host name or IP literal; never printed by diagnostics
 port = 443                     # 1..=65535
 tls = true                     # default true
@@ -87,6 +87,20 @@ fallback_backoff_ms = 250        # 0..=60000 ms
 enabled = false
 # wss_url = "wss://tunnel.example.com/secret-path"   # required when enabled; wss:// only
 # ca_file = "/absolute/path/to/extra-ca.pem"         # optional extra CA; absolute path
+
+# Real Tor streams via the Arti client library. This transport exists only in
+# builds compiled with `--features arti-transport` (Rust >= 1.92, system
+# OpenSSL and liblzma); in other builds enabling it is refused (exit 4),
+# never silently replaced with direct TCP. It joins the selection pool when
+# enabled: `auto` may pick it per connection, `manual`/`prefer` pin it with
+# selection.preferred = "arti", and failures are classified (endpoint vs
+# transport) and may fall back within the bounded pre-relay rule. No bridges
+# or pluggable transports are configured, and the in-process webtunnel above
+# is not supplied to Arti. See docs/adr/0008.
+[transports.arti]
+enabled = false
+# state_dir = "/absolute/path/to/arti-state"   # optional; absolute; Arti keeps state there (cache in <state_dir>/cache)
+# worker_threads = 2                           # 1..=16; Tokio worker threads for the Arti backend
 
 [transports.snowflake]
 enabled = false

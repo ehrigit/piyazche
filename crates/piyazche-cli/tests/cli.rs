@@ -568,3 +568,46 @@ fn config_error_events_name_the_key_without_redacting_it() {
     assert!(err.contains("kind=invalid_value"), "{err}");
     assert!(!err.contains("[REDACTED]"), "{err}");
 }
+
+#[test]
+fn enabled_arti_status_is_honest_about_the_build_and_leaks_no_state_path() {
+    let scratch = Scratch::new("arti-status");
+    let planted = "planted-secret-arti-state";
+    let path = scratch.file(
+        "arti.toml",
+        &with_version(&format!(
+            "[transports.arti]\nenabled = true\nstate_dir = \"/{planted}/state\"\n"
+        )),
+    );
+    for extra in [&[][..], &["--format", "json"][..]] {
+        let mut args = vec!["status", "--config", path_str(&path)];
+        args.extend_from_slice(extra);
+        let output = piyazche(&args);
+        assert_eq!(code(&output), OK, "{}", stderr(&output));
+        let text = stdout(&output);
+        assert!(
+            !text.contains(planted),
+            "status leaked the Arti state path:\n{text}"
+        );
+        assert!(
+            text.contains("transports.arti"),
+            "missing arti module:\n{text}"
+        );
+        if cfg!(feature = "arti-transport") {
+            assert!(
+                text.contains("enabled-implemented"),
+                "an arti-transport build must report Arti as implemented:\n{text}"
+            );
+        } else {
+            assert!(
+                text.contains("enabled-not-implemented"),
+                "a non-arti build must report Arti as not implemented:\n{text}"
+            );
+            assert!(
+                text.contains("outbound: direct TCP only")
+                    || text.contains("\"outbound\":\"direct_tcp\""),
+                "a non-arti build must not claim a Tor outbound:\n{text}"
+            );
+        }
+    }
+}

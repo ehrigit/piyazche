@@ -25,9 +25,10 @@ use std::path::Path;
 
 pub use error::{ConfigError, ConfigErrorKind};
 pub use model::{
-    Config, Diagnostics, Endpoint, Health, Logging, PaddingConfig, Paths, SegmentationConfig,
-    Selection, SelectionMode, Strategies, ToggleConfig, TransportConfig, Transports,
-    UnsupportedCombination, UploadPolicy, CONFIG_VERSION, MAX_CONFIG_BYTES,
+    ArtiConfig, Config, Diagnostics, Endpoint, Health, Logging, PaddingConfig, Paths,
+    SegmentationConfig, Selection, SelectionMode, Strategies, ToggleConfig, TransportConfig,
+    Transports, UnsupportedCombination, UploadPolicy, CONFIG_VERSION, DEFAULT_ARTI_WORKER_THREADS,
+    MAX_CONFIG_BYTES,
 };
 
 impl Config {

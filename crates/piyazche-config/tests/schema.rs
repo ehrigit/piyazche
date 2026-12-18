@@ -940,3 +940,83 @@ fn a_version_1_file_without_phase4_keys_keeps_its_phase3_meaning() {
     assert_eq!(config.inbound.socks5.max_connections, 64);
     assert_eq!(config.diagnostics.max_events, 256);
 }
+
+#[test]
+fn arti_defaults_are_disabled_and_use_arti_owned_locations() {
+    let config =
+        Config::parse_str(&with_version("[transports.arti]\nenabled = true\n")).expect("valid");
+    assert!(config.transports.arti.enabled);
+    // No state_dir: Arti resolves its own OS-conventional locations.
+    assert!(config.transports.arti.state_dir.is_none());
+    assert_eq!(
+        config.transports.arti.worker_threads,
+        piyazche_config::DEFAULT_ARTI_WORKER_THREADS
+    );
+    assert!(!Config::default().transports.arti.enabled);
+}
+
+#[test]
+fn arti_rejects_unknown_keys() {
+    assert_error(
+        &with_version("[transports.arti]\nbridges = \"bridge 192.0.2.1:443\"\n"),
+        ConfigErrorKind::UnknownField,
+        "transports.arti.bridges",
+    );
+}
+
+#[test]
+fn arti_state_dir_must_be_absolute_and_is_never_echoed() {
+    let planted = "planted-secret-relative-state";
+    let error = expect_error(&with_version(&format!(
+        "[transports.arti]\nstate_dir = \"{planted}\"\n"
+    )));
+    assert_eq!(error.kind(), ConfigErrorKind::InvalidValue);
+    assert_eq!(error.key(), Some("transports.arti.state_dir"));
+    assert!(
+        !error.to_string().contains(planted),
+        "config error echoed the configured path: {error}"
+    );
+    Config::parse_str(&with_version(
+        "[transports.arti]\nstate_dir = \"/var/lib/piyazche/arti\"\n",
+    ))
+    .expect("an absolute state_dir is valid");
+}
+
+#[test]
+fn arti_worker_threads_are_bounded() {
+    for bad in [0, 17] {
+        assert_error(
+            &with_version(&format!("[transports.arti]\nworker_threads = {bad}\n")),
+            ConfigErrorKind::InvalidValue,
+            "transports.arti.worker_threads",
+        );
+    }
+    for good in [1, 16] {
+        Config::parse_str(&with_version(&format!(
+            "[transports.arti]\nworker_threads = {good}\n"
+        )))
+        .unwrap_or_else(|error| panic!("{good} must be valid: {error}"));
+    }
+}
+
+#[test]
+fn arti_name_is_reserved_against_endpoint_ids() {
+    assert_error(
+        &with_version("[[endpoints]]\nid = \"arti\"\nhost = \"192.0.2.1\"\n"),
+        ConfigErrorKind::Conflict,
+        "endpoints[1].id",
+    );
+}
+
+#[test]
+fn arti_preferred_requires_the_transport_enabled() {
+    assert_error(
+        &with_version("[selection]\nmode = \"manual\"\npreferred = \"arti\"\n"),
+        ConfigErrorKind::Conflict,
+        "selection.preferred",
+    );
+    Config::parse_str(&with_version(
+        "[transports.arti]\nenabled = true\n[selection]\nmode = \"manual\"\npreferred = \"arti\"\nfallback_enabled = false\n",
+    ))
+    .expect("an enabled Arti transport may be preferred");
+}

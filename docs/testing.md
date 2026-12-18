@@ -12,6 +12,17 @@ cargo test --workspace
 cargo build --workspace --target x86_64-unknown-linux-gnu
 ```
 
+The optional Arti transport (`arti-transport` feature, Rust >= 1.92, system
+OpenSSL/liblzma) has its own CI job with the same four steps scoped to the
+feature, plus the ignored live Tor smoke test tier described below:
+
+```sh
+cargo clippy -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --all-targets --features arti-transport -- -D warnings
+cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport
+cargo build -p piyazche-cli --features arti-transport
+cargo test -p piyazche-net --features arti-transport live_stream -- --ignored   # live Tor network; manual only
+```
+
 The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` and
 `clippy`). `rustfmt.toml` holds the formatter settings.
 
@@ -46,12 +57,17 @@ The Rust toolchain is pinned by `rust-toolchain.toml` (stable, with `rustfmt` an
 | CLI selection flows: direct `run` with `path.selected` diagnostics, a cooling pinned path fails the connection instead of switching to the configured tunnel, planted `wss_url` secret absent from selection diagnostics, `status --format json` carries a dry-run `decision` | `piyazche-cli/tests/path_selection.rs` | end-to-end |
 | `[selection]` Phase 9 keys: ranges, defaults, `direct` as a preferred value, existing conflicts unchanged | `piyazche-config/tests/schema.rs` | integration |
 | Privacy of strategy events: a planted SNI and payload, and destination addresses, absent from every event's debug output | `piyazche-net/tests/privacy.rs` | integration |
-| `check`, `status`, and `run` plan output: applied and dropped states, degrade behaviour, transport refusal, refusal before bind, JSON coordination block | `piyazche-cli/tests/strategy_plan.rs` | end-to-end |
+| Arti error mapping (public error kinds -> transport vs endpoint failures), settings clamp and state-path redaction, backend init idempotence/failure classification (regular file as state dir), bridge byte plumbing over a duplex stand-in, expired-deadline-before-any-work | `piyazche-net/src/outbound/arti/mod.rs` | unit (offline; `arti-transport` builds only) |
+| Arti plan/selection/health: manual pin and auto pool only when compiled in, a failed Arti connection never poisons direct health, `Transport::Arti`/`PathId::Arti` identity | `piyazche-net/src/coordination/plan.rs`, `piyazche-net/src/selection/mod.rs`, `piyazche-net/src/paths/mod.rs` | unit |
+| Arti config: defaults (disabled, Arti-owned locations, 2 worker threads), unknown keys rejected, absolute `state_dir` never echoed, worker-thread bounds, reserved endpoint id, preferred-requires-enabled | `piyazche-config/tests/schema.rs` | integration |
+| Arti status honesty and redaction: `enabled-not-implemented` and no Tor outbound claim without the feature, planted state path absent from text and JSON status | `piyazche-cli/tests/cli.rs` | end-to-end |
+| Arti live smoke: real Tor stream to a real destination with bytes exchanged | `piyazche-net/src/outbound/arti/mod.rs` (`live_stream_reaches_a_real_destination`) | ignored live-network test (manual only; the only test proving Tor connectivity) |
+`check`, `status`, and `run` plan output: applied and dropped states, degrade behaviour, transport refusal, refusal before bind, JSON coordination block | `piyazche-cli/tests/strategy_plan.rs` | end-to-end |
 | Running `run` with strategies: SOCKS5 client to echo server with segmentation on (exact bytes, printed and event counters equal the real writes), segmentation off (no strategy events), SNI under degrade and reject, transport refusal before any bind | `piyazche-cli/tests/strategy_run.rs` | end-to-end |
 | Coordinator at the engine: a refused plan opens no socket to the destination; a valid plan does | `piyazche-net/tests/coordination.rs` | integration |
 | WebTunnel crypto and framing: SHA-1, base64, and accept-value RFC vectors; masked client frames; frame-reader rules; partial frames; header cap; `wss://` URL parsing; trust-store errors | `piyazche-net/src/outbound/webtunnel/` | unit |
 | WebTunnel end to end: local TLS/WSS echo tunnel; exact byte accounting over a 100 KB payload; Upgrade `Host` target signalling; wrong CA; plaintext service; wrong accept; silent-server timeout; refused port; unusable settings | `piyazche-net/tests/webtunnel.rs` | integration |
-| Module state mapping: only segmentation and webtunnel report `enabled-implemented` | `piyazche-core` unit tests | unit |
+| Module state mapping: only segmentation, webtunnel, and (in `arti-transport` builds) arti report `enabled-implemented` | `piyazche-core` unit tests | unit |
 | Event buffer capacity: eviction keeps the newest events, counts drops, never exceeds capacity under 10 000 events, shrinking and growing, sink capacity changes | `piyazche-diagnostics/src/event.rs` | unit |
 | Redaction keys: destination-style names (`destination`, `peer`, `target`, `remote`, `endpoint`) are sensitive; ordinary counters and ids are not | `piyazche-diagnostics/src/redact.rs` | unit |
 | `max_connections`, `max_events`, and the Phase 4 timeouts: defaults, inclusive bounds, out-of-range and zero values rejected, a Phase 1–3 version 1 file unchanged | `piyazche-config/tests/schema.rs` | integration |

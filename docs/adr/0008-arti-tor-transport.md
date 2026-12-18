@@ -1,0 +1,229 @@
+# ADR 0008: Optional Arti Tor transport behind the `arti-transport` feature
+
+- **Status:** Accepted.
+- **Date:** 2026-12-18
+- **Supersedes:** nothing. Extends ADR 0004 (Tor transport options) and ADR 0007
+  (path registry, health, selection) with a real Tor client implementation.
+  ADR 0004's finding that piyazche's in-process WebTunnel is not a Tor
+  pluggable transport stands unchanged.
+
+## Context
+
+Until now piyazche had no Tor capability at all: direct TCP and an in-process
+WebSocket-over-TLS "webtunnel" bridge (ADR 0004) were the only outbound paths,
+and both were explicitly not Tor. The request for this change was to integrate
+the Tor Project's Arti client library (`arti-client`) as an optional,
+explicitly selectable transport that establishes real Tor circuits and streams
+and forwards them through the existing outbound/relay machinery — without
+turning Arti into a permanent dependency of default builds, without silently
+falling back to direct TCP when Tor fails, and without inventing a custom Tor
+protocol implementation.
+
+Constraints carried in from the existing architecture:
+
+- ADR 0007's contracts are fixed: one path registry, two health dimensions
+  (transport vs endpoint), manual/prefer/auto selection with hysteresis,
+  dwell and cooldown, bounded pre-relay fallback, no mid-stream migration, and
+  coordination refusals that are never retried.
+- Nothing may leak: no bridge lines or credentials, no guard/relay/circuit
+  identifiers, no Arti state contents, no configured paths in
+  status/diagnostics errors, no payload bytes.
+- Default builds must stay small and must not compile Arti at all. The
+  supported platforms include Linux x86_64, Linux aarch64, and Android via
+  unprivileged Termux (no root, TUN, or `VpnService`).
+
+## Decision
+
+### 1. Dependency and feature gating
+
+- **`arti-client = "0.49"`** (Arti 2.9.0, 2026-12-01; the 2.9.0 release carries
+  the TROVE-2026-078 security fixes and is the version upstream urges users to
+  run). Arti's MSRV is **1.92**; the workspace toolchain (`stable` per
+  `rust-toolchain.toml`, 1.99.0 at the time of writing) satisfies it, and
+  `--features arti-transport` builds must be compiled with Rust ≥ 1.92.
+- Only the genuinely required surface is requested:
+  `default-features = false` with features **`tokio`, `native-tls`,
+  `compression`, `static-sqlite`**, plus direct optional dependencies
+  `tokio = "1"` (rt-multi-thread, net, io-util, time, sync) and
+  `tor-rtcompat = "0.49"` (tokio, native-tls). Everything else Arti needs
+  arrives transitively through those features.
+- Why `native-tls` rather than the `rustls` backend: tor-rtcompat's rustls
+  backend wires `futures-rustls` in without any crypto-provider feature, so
+  the embedding application must install a `CryptoProvider` itself (and the
+  obvious provider, aws-lc-sys, needs cmake). `native-tls` is Arti's mature
+  upstream default and needs no application-level provider management. The
+  cost is real and documented: Arti builds need system OpenSSL headers and
+  libraries, liblzma (directory compression), and a C compiler; bundled
+  SQLite (`static-sqlite`) removes the system-sqlite requirement. Linux:
+  `libssl-dev liblzma-dev pkg-config`. Termux provides the equivalents
+  (`openssl`, `xz` packages); Termux *runtime* verification is still
+  outstanding (see §7) — a Linux build success is not claimed as Termux
+  support.
+- Ideas deliberately **not** enabled: `pt-client`/`bridge-client` (no
+  pluggable transports, no bridges — see §6), onion-service client features
+  (no `.onion` destinations), `mmap` directory storage, and experimental
+  Arti features. Fewer features means fewer C dependencies and a smaller
+  audit surface.
+- The feature is named **`arti-transport`** and exists on `piyazche-net`
+  (enables the optional dependencies), `piyazche-cli` (propagates to net and
+  core), `piyazche-core` (empty mirror so `ModuleId::is_implemented` can
+  answer per-build), and `piyazche-diagnostics` (propagation only). Builds
+  without the feature contain no Arti code: the `arti` module, the engine
+  arm, and the CLI construction are all `cfg`-gated out, and the transport is
+  refused by the plan exactly like any other unimplemented transport.
+
+### 2. Configuration (`[transports.arti]`)
+
+Only implemented options are exposed; there are no decorative fields and
+unknown keys are rejected by the schema parser like everywhere else:
+
+| Key | Default | Rule |
+|---|---|---|
+| `enabled` | `false` | Nothing is ever enabled implicitly. |
+| `state_dir` | unset (Arti's OS-conventional locations) | Absolute path when set. Arti's cache lives in `<state_dir>/cache`. The path is validated but **never echoed** in errors, logs, status, or diagnostics. |
+| `worker_threads` | `2` | 1..=16. Sizes the backend's Tokio runtime. |
+
+`arti` is a reserved endpoint id (like `webtunnel` and `snowflake`) and a
+valid `selection.preferred` value only while the transport is enabled.
+
+### 3. Backend lifecycle (`piyazche_net::outbound::arti::ArtiBackend`)
+
+One backend per run owns one multi-thread Tokio runtime and **one** lazily
+constructed `Arc<TorClient<PreferredRuntime>>`, created with the supported
+builder API (`TorClient::with_runtime(...).config(...).bootstrap_behavior(
+OnDemand).create_unbootstrapped()`):
+
+- Construction is serialized by a dedicated init lock held only for local
+  filesystem setup — never across network operations — so concurrent first
+  connections build the client once and share it; later attempts reuse it
+  even after failures (a failed construction is retried on the next attempt,
+  not latched).
+- `run` calls `init()` **before binding the listener**, mirroring how
+  webtunnel trust material loads: an unusable state directory fails fast with
+  a sanitized `ArtiBackendError` (fixed phrases only; exit category
+  Config/Unavailable). Construction performs no Tor network traffic.
+- Bootstrap is on-demand inside connect attempts (Arti's default, named
+  explicitly). If a connect deadline fires mid-bootstrap the attempt fails
+  with `Timeout`; Arti's background bootstrap continues and later attempts
+  reuse it. The client is never rebuilt per connection.
+- Shutdown is controlled: dropping the backend calls
+  `runtime.shutdown_background()`; bridge threads end when their streams
+  close. No process exit is forced by piyazche, and no lock is held while
+  waiting for Arti.
+- Backend state (`NotStarted` / `Ready` / `Failed(kind)`) distinguishes
+  "client object exists" from connectivity: `Ready` is **not** proof of Tor
+  reachability. Only an established stream is.
+
+Known upstream caveat, accepted: Arti itself may terminate the process when
+it sees an obsolete consensus notice. That behaviour is Arti's, not
+piyazche's, and is documented rather than wrapped.
+
+### 4. Data path
+
+`OutboundEngine` gains one dial arm. Arti `connect` returns a real Arti
+`DataStream` (a Tor stream to the requested destination, with Tor-side name
+resolution for domain destinations); the backend bridges it onto a loopback
+TCP pair — the same shape the webtunnel transport uses — and returns one end
+to the unchanged relay. Consequences:
+
+- Byte accounting, first-flight segmentation, idle timeouts, half-close
+  semantics, and shutdown draining are literally the existing relay's; bridge
+  threads use `tokio::io::copy_bidirectional`.
+- The **whole** establishment — client creation if needed, bootstrap,
+  circuit, stream — shares the engine's single connect deadline, like the
+  webtunnel dial. Coordination still runs first: a refused plan opens no
+  socket and takes no resolver permit, and a manual Arti pin that is
+  ineligible fails explicitly instead of substituting direct.
+- IP-literal destinations over Tor are passed as literals; domain names are
+  handed to Arti unresolved so resolution happens at the exit. `.onion`
+  destinations are refused by Arti (no onion features enabled) and surface as
+  ordinary stream failures. Local-only destinations are refused by Arti's
+  default policy instead of being connected to local services over Tor.
+
+### 5. Error mapping and health
+
+Arti errors are mapped **only** by their public `ErrorKind` — never by parsing
+Arti's message text (which may embed sensitive values) — preserving the
+transport-vs-endpoint distinction ADR 0007 requires:
+
+- `RemoteConnectionRefused`, `ForbiddenStreamTarget` → endpoint `Refused`:
+  the exit reached the target and it refused, or Arti's policy refused the
+  target form. Neither poisons backend health.
+- `RemoteHostNotFound`, `InvalidStreamTarget` → endpoint
+  `ResolutionFailed`.
+- `RemoteNetworkTimeout`, `ExitTimeout`, `TorNetworkTimeout` → `Timeout`
+  (transport dimension, as with direct TCP). `RemoteNetworkTimeout` is
+  genuinely ambiguous upstream (overloaded exit vs silent destination) and is
+  not forced into endpoint evidence.
+- Everything else (Tor access, directory/bootstrap, circuit collapse, state/
+  cache/keystore access, shutdown) → transport `Failed`.
+
+Health integration follows ADR 0007 unchanged: `PathId::Arti` registers only
+when the transport is enabled **and** the feature is compiled in; the engine
+observer records Arti outcomes on the correct dimension (a refused *destination*
+over Arti never degrades Arti *transport* health, and a broken backend never
+blames a destination). **The Arti path is never probed**: there is no honest
+probe — "client exists" readiness would record a meaningless near-zero
+latency and poison auto scoring, while a probe stream would duplicate a user
+connection whose cold-bootstrap latency is neither transport nor endpoint
+evidence. Until real connections happen, Arti health is honestly `unknown`.
+Fallback remains bounded, classified, and strictly pre-relay; there is no
+mid-stream migration and no payload replay.
+
+### 6. WebTunnel bridges are **not** supplied to Arti
+
+Explicit answer: **no**. Two independent reasons:
+
+1. Arti's bridge support requires its `bridge-client`/`pt-client` features
+   and external pluggable-transport *binaries* speaking the PT protocol;
+   neither is enabled here (§1), and spawning PT executables is out of scope.
+2. piyazche's WebTunnel (ADR 0004) is an in-process WebSocket-over-TLS bridge
+   whose destination travels in the Upgrade Host header. It is not a Tor
+   pluggable transport, is not wire-compatible with Tor's WebTunnel PT, and
+   cannot be registered with Arti as a "bridge". Supplying it would be a
+   category error. Arti-built Tor traffic and the in-process webtunnel path
+   remain separate, individually selectable paths.
+
+### 7. Platforms, verification, and deferred work
+
+- **Linux x86_64**: the `arti-transport` build is exercised in CI with system
+  OpenSSL/liblzma installed. **Linux aarch64**: expected to build (same
+  libraries), not yet CI-verified for this feature. **Termux (Android)**:
+  build prerequisites exist in Termux packages, but no Termux build or run
+  has been performed for this feature; host, cross-compile, and on-device
+  runtime results are reported separately and never conflated.
+- **Testing** (see `docs/testing.md`): offline unit tests pin the error-kind
+  mapping, settings clamping/redaction, init idempotence and failure
+  classification (a regular file where a directory is required — deterministic
+  and offline), bridge byte plumbing over a Tokio duplex stand-in, and
+  deadline-before-any-work behaviour. Plan/selection/health integration tests
+  run in both feature configurations. CLI tests pin status honesty
+  (`enabled-not-implemented` without the feature, never a Tor outbound claim)
+  and state-path redaction. Exactly one test touches the real Tor network —
+  `live_stream_reaches_a_real_destination` — and it is `#[ignore]`d: it is
+  the only test whose success proves Tor connectivity, and CI never requires
+  it. Everything else proves plumbing and classification only, and is labelled
+  as such.
+- **Deferred, deliberately**: bridges and pluggable transports (including
+  Snowflake), onion services, a rustls-backend build variant, per-stream
+  preferences, Arti metrics/exposition, aarch64 and Termux CI/runtime
+  verification, and the ignored live test's promotion to any scheduled job.
+- **Cargo.lock note**: Arti's dependency subtree is large. The lockfile gains
+  those entries the first time the feature is resolved on a machine with
+  crates.io access (`cargo build -p piyazche-cli --features arti-transport`);
+  default-feature builds are unaffected either way because the dependencies
+  are optional.
+
+## Consequences
+
+- Tor becomes a first-class, selectable path under the existing selection and
+  health machinery — manual pin, prefer, or auto pool member — with the same
+  no-silent-substitution guarantees as every other path.
+- The price of admission for Arti builds is system OpenSSL + liblzma + a C
+  compiler and a large dependency subtree; default builds pay none of it.
+- Backend failures are fast (pre-bind init), classified, and sanitized;
+  destination failures over Tor are endpoint evidence and never mark the
+  whole backend unhealthy.
+- `status`/`check`/`diagnostics` remain free of state paths, guard/relay
+  identities, and circuit details by construction: the backend exposes only
+  coarse state, and errors are fixed phrases mapped from public error kinds.

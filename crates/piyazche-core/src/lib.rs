@@ -138,6 +138,9 @@ pub enum ModuleKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ModuleId {
     WebTunnel,
+    /// Arti-backed Tor streams. Implemented only in builds with the
+    /// `arti-transport` feature (see [`ModuleId::is_implemented`]).
+    Arti,
     Snowflake,
     Sni,
     Segmentation,
@@ -146,8 +149,9 @@ pub enum ModuleId {
 
 impl ModuleId {
     /// All modules, in the order they are reported.
-    pub const ALL: [ModuleId; 5] = [
+    pub const ALL: [ModuleId; 6] = [
         ModuleId::WebTunnel,
+        ModuleId::Arti,
         ModuleId::Snowflake,
         ModuleId::Sni,
         ModuleId::Segmentation,
@@ -158,6 +162,7 @@ impl ModuleId {
     pub const fn name(self) -> &'static str {
         match self {
             Self::WebTunnel => "webtunnel",
+            Self::Arti => "arti",
             Self::Snowflake => "snowflake",
             Self::Sni => "sni",
             Self::Segmentation => "segmentation",
@@ -169,6 +174,7 @@ impl ModuleId {
     pub const fn config_path(self) -> &'static str {
         match self {
             Self::WebTunnel => "transports.webtunnel",
+            Self::Arti => "transports.arti",
             Self::Snowflake => "transports.snowflake",
             Self::Sni => "strategies.sni",
             Self::Segmentation => "strategies.segmentation",
@@ -179,7 +185,7 @@ impl ModuleId {
     /// Module kind.
     pub const fn kind(self) -> ModuleKind {
         match self {
-            Self::WebTunnel | Self::Snowflake => ModuleKind::Transport,
+            Self::WebTunnel | Self::Arti | Self::Snowflake => ModuleKind::Transport,
             Self::Sni | Self::Segmentation | Self::Padding => ModuleKind::Strategy,
         }
     }
@@ -188,11 +194,18 @@ impl ModuleId {
     ///
     /// This build implements the webtunnel transport (the in-process
     /// WebSocket-over-TLS bridge) and the segmentation strategy
-    /// (application-level write splitting). Everything else is reported as
-    /// not implemented. A module must never be reported as working unless
-    /// this returns true and its tests pass.
+    /// (application-level write splitting). The Arti transport is
+    /// implemented only when the `arti-transport` feature is compiled in;
+    /// this crate mirrors that feature so the answer stays truthful per
+    /// build. Everything else is reported as not implemented. A module
+    /// must never be reported as working unless this returns true and its
+    /// tests pass.
     pub const fn is_implemented(self) -> bool {
-        matches!(self, Self::WebTunnel | Self::Segmentation)
+        match self {
+            Self::WebTunnel | Self::Segmentation => true,
+            Self::Arti => cfg!(feature = "arti-transport"),
+            Self::Snowflake | Self::Sni | Self::Padding => false,
+        }
     }
 }
 
@@ -280,7 +293,10 @@ mod tests {
     fn implemented_modules_report_enabled_states_and_the_rest_do_not() {
         for id in ModuleId::ALL {
             assert_eq!(ModuleState::for_module(id, false), ModuleState::Disabled);
-            let implemented = matches!(id, ModuleId::WebTunnel | ModuleId::Segmentation);
+            // Arti is implemented only under the mirrored feature, exactly
+            // as `is_implemented` reports it.
+            let implemented = matches!(id, ModuleId::WebTunnel | ModuleId::Segmentation)
+                || (id == ModuleId::Arti && cfg!(feature = "arti-transport"));
             let expected = if implemented {
                 ModuleState::EnabledImplemented
             } else {
@@ -294,6 +310,7 @@ mod tests {
     #[test]
     fn transports_and_strategies_are_classified() {
         assert_eq!(ModuleId::WebTunnel.kind(), ModuleKind::Transport);
+        assert_eq!(ModuleId::Arti.kind(), ModuleKind::Transport);
         assert_eq!(ModuleId::Snowflake.kind(), ModuleKind::Transport);
         assert_eq!(ModuleId::Sni.kind(), ModuleKind::Strategy);
         assert_eq!(ModuleId::Segmentation.kind(), ModuleKind::Strategy);

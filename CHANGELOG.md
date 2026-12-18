@@ -13,6 +13,11 @@ published.** The release is blocked; see `docs/reports/final-project-completion.
   bind time).
 - Direct TCP outbound connections, with a connect and name-lookup timeout.
 - Bidirectional relay with idle timeout, half-close handling, and shutdown.
+- Optional Tor transport via the Arti client library (`transports.arti`, only in
+  `--features arti-transport` builds, Rust >= 1.92): real Tor streams as a
+  selection-pool path with the same health/fallback semantics as direct and
+  webtunnel; refused (exit 4) when enabled in a build without the feature.
+  See `docs/adr/0008`.
 - Coordinator and execution plan: validates enabled modules before any listener binds;
   `reject` and `degrade` policies for unsupported combinations.
 - Application-level TLS ClientHello segmentation: splits the first ClientHello record

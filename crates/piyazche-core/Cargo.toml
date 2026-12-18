@@ -8,4 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# Mirrors piyazche-net's `arti-transport` feature so that
+# `ModuleId::is_implemented` can report Arti support truthfully per build.
+# This crate stays dependency-free; the feature only flips that constant.
+[features]
+arti-transport = []
+
 [dependencies]

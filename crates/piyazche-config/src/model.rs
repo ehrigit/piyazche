@@ -175,7 +175,42 @@ impl UnsupportedCombination {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Transports {
     pub webtunnel: WebTunnelConfig,
+    pub arti: ArtiConfig,
     pub snowflake: TransportConfig,
+}
+
+/// Default Tokio worker threads for the Arti backend. Kept deliberately
+/// small: Arti runs many small tasks, and extra workers cost memory and
+/// wakeups on battery-powered targets.
+pub const DEFAULT_ARTI_WORKER_THREADS: u32 = 2;
+
+/// `[transports.arti]`: the optional Arti-backed Tor client transport.
+///
+/// Disabled by default; enabling it never happens implicitly. It is
+/// implemented only in builds compiled with the `arti-transport` feature —
+/// a build without that feature refuses an enabled Arti transport instead
+/// of ignoring it. Only options the implementation actually supports are
+/// exposed: there is no bridge, pluggable-transport, or proxy key, because
+/// none is implemented (see ADR 0008).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtiConfig {
+    pub enabled: bool,
+    /// Absolute state directory for Arti's persistent state. When unset,
+    /// Arti's own OS-conventional default directories are used. A cache
+    /// directory (`<state_dir>/cache`) is derived when this is set.
+    pub state_dir: Option<String>,
+    /// Tokio worker threads owned by the Arti backend, 1..=16.
+    pub worker_threads: u32,
+}
+
+impl Default for ArtiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            state_dir: None,
+            worker_threads: DEFAULT_ARTI_WORKER_THREADS,
+        }
+    }
 }
 
 /// `[transports.webtunnel]`. The in-process WebSocket-over-TLS bridge.

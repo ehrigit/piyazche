@@ -17,7 +17,15 @@
 //!   responsive — that combination is not probed;
 //! - a non-TLS endpoint on direct TCP is probed at the TCP layer only: the
 //!   open port is the available endpoint-specific evidence; no universal
-//!   health-check protocol is invented.
+//!   health-check protocol is invented;
+//! - the Arti path is never probed, in either dimension. There is no
+//!   honest Arti probe: backend "readiness" (a client object exists) says
+//!   nothing about Tor reachability and recording its near-zero latency
+//!   would poison auto scoring, while a real probe stream would duplicate
+//!   a user connection and cold-bootstrap latency is neither transport
+//!   nor endpoint evidence. Real Arti connection outcomes record both
+//!   dimensions through the engine's observer; until then the path's
+//!   health is honestly unknown.
 //!
 //! Every probe is bounded by the configured connect timeout and the shared
 //! concurrency gate. The runner performs no work under any registry or
@@ -197,6 +205,7 @@ impl ProbeRunner for SystemProbeRunner {
                 };
                 self.probe_tunnel(settings)
             }
+            ProbeRequest::Transport(PathId::Arti) => ProbeOutcome::NotApplicable,
             ProbeRequest::Endpoint {
                 path: PathId::Direct,
                 endpoint,
@@ -205,6 +214,12 @@ impl ProbeRunner for SystemProbeRunner {
                 path: PathId::WebTunnel,
                 endpoint,
             } => self.probe_endpoint_webtunnel(endpoint),
+            // Endpoint probing through Arti is deliberately not performed
+            // (see the module limitations): real connections provide the
+            // endpoint evidence through the engine observer.
+            ProbeRequest::Endpoint {
+                path: PathId::Arti, ..
+            } => ProbeOutcome::NotApplicable,
         }
     }
 }

@@ -29,3 +29,26 @@ jobs:
 
       - name: Build for x86_64 Linux
         run: cargo build --workspace --target x86_64-unknown-linux-gnu
+
+  linux-arti:
+    name: Arti feature clippy, test, build (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # arti-client's native-tls backend and directory compression need
+      # system OpenSSL and liblzma; sqlite is bundled (static-sqlite).
+      - name: Install Arti build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev liblzma-dev pkg-config
+
+      # rustup reads rust-toolchain.toml (stable). Arti needs Rust >= 1.92.
+      - name: Clippy with Arti (warnings are errors)
+        run: cargo clippy -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --all-targets --features arti-transport -- -D warnings
+
+      - name: Test with Arti feature
+        run: cargo test -p piyazche-net -p piyazche-cli -p piyazche-core -p piyazche-diagnostics --features arti-transport
+
+      - name: Build CLI with Arti feature
+        run: cargo build -p piyazche-cli --features arti-transport

@@ -48,6 +48,7 @@ coordinator (see below). Nothing is started, and nothing is silently ignored.
 | `selection` | selection mode, anti-flapping bounds, and bounded fallback (used under `run`) |
 | `paths` | validated only (reserved) |
 | `transports.webtunnel` | implemented: in-process WebSocket-over-TLS bridge; runs only when selected with `selection.preferred = "webtunnel"`; enabled but not selected refuses with exit 3 |
+| `transports.arti` | implemented only with `--features arti-transport` (Rust >= 1.92): real Tor streams via Arti; in other builds enabling it makes `run` and `check` exit 4 |
 | `transports.snowflake` | validated only; enabling it makes `run` and `check` exit 4 |
 | `strategies.segmentation` | implemented: application-level ClientHello write splitting |
 | `strategies.sni`, `strategies.padding` | validated; enabling them is reported as not implemented (exit 4 under `reject`; under `degrade` the strategy is dropped and listed as `strategy.unsupported`, and the other strategies still run) |
@@ -156,7 +157,7 @@ An array of directly configured destinations. At most 64 entries.
 
 | Key | Type | Required | Default | Rule |
 |---|---|---|---|---|
-| `id` | string | yes | | 1 to 64 ASCII letters, digits, `-` or `_`. Unique. `webtunnel` and `snowflake` are reserved. |
+| `id` | string | yes | | 1 to 64 ASCII letters, digits, `-` or `_`. Unique. `webtunnel`, `snowflake`, and `arti` are reserved. |
 | `host` | string | yes | | host name or IP literal, at most 253 characters, no `/`, `@`, or spaces |
 | `port` | integer | no | `443` | 1 to 65535 |
 | `tls` | boolean | no | `true` | whether TLS is expected |
@@ -187,7 +188,7 @@ Semantics (implemented; see `docs/adr/0007`):
 
 - `auto`: choose among eligible paths by measurable health. Eligible means
   registered, enabled, and not cooling down. Ties break deterministically
-  (lower median latency, then direct before webtunnel). Missing measurements
+  (lower median latency, then direct before webtunnel before arti). Missing measurements
   are `unknown`, never excellent.
 - `manual`: use only `preferred`, never a substitute. An ineligible pinned
   path fails the connection with a stated reason. Requires
@@ -231,6 +232,33 @@ a pinned path. The plan still starts on the deterministic default (direct TCP)
 and states the bounded fallback rule. Snowflake remains refused. See
 `docs/adr/0004`, `docs/adr/0007`, and
 `docs/reports/phase-8-webtunnel-transport.md`.
+
+### `[transports.arti]`
+
+Real Tor streams from the Arti client library — one lazily bootstrapped Arti
+client per run, on-demand bootstrap inside connect attempts, and the same
+bounded pre-relay fallback and health rules as every other path. This
+transport exists **only in builds compiled with `--features arti-transport`**
+(Rust >= 1.92; system OpenSSL and liblzma required). In a build without the
+feature, enabling it is refused under either policy (`run` and `check` exit
+4) exactly like Snowflake; it is never replaced with direct TCP. It is never
+enabled implicitly.
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `enabled` | boolean | `false` | |
+| `state_dir` | string | unset | absolute path. Arti keeps persistent state there and its cache in `<state_dir>/cache`. When unset, Arti uses its OS-conventional locations. The path is never printed by status, logs, or diagnostics. |
+| `worker_threads` | integer | `2` | 1 to 16. Tokio worker threads for the Arti backend runtime. |
+
+When enabled (in an `arti-transport` build) it joins the selection pool:
+`auto` may pick it per connection by measured health, `prefer`/`manual` can
+pin it with `selection.preferred = "arti"`, and `manual` never substitutes
+away from a pinned path. The Arti path is never probed (see `docs/adr/0008`):
+real connection outcomes provide its transport and endpoint evidence, so a
+refused destination over Tor never degrades backend health. No bridges or
+pluggable transports are configured; the in-process webtunnel transport is
+not supplied to Arti (ADR 0004, ADR 0008). `.onion` destinations are not
+supported.
 
 ### `[transports.snowflake]`
 

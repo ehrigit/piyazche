@@ -75,6 +75,7 @@ fn runtime_with(
     Arc::new(
         PathRuntime::new(PathRuntimeConfig {
             webtunnel_enabled: webtunnel,
+            arti_enabled: false,
             endpoints: Vec::<EndpointTarget>::new(),
             policy: policy(mode, preferred, fallback),
             health: health(),

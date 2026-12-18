@@ -42,6 +42,7 @@ pub(crate) mod limits {
     pub(crate) const HYSTERESIS_POINTS: Bounds = Bounds::new(0, 100);
     pub(crate) const FALLBACK_ATTEMPTS: Bounds = Bounds::new(1, 8);
     pub(crate) const FALLBACK_BACKOFF_MS: Bounds = Bounds::new(0, 60_000);
+    pub(crate) const ARTI_WORKER_THREADS: Bounds = Bounds::new(1, 16);
 
     pub(crate) const MAX_ENDPOINTS: usize = 64;
     pub(crate) const MAX_ID_LEN: usize = 64;
@@ -227,7 +228,11 @@ fn valid_host(host: &str) -> bool {
 }
 
 /// Transport names that an endpoint id may not reuse.
-const RESERVED_PATH_NAMES: [&str; 2] = [ModuleId::WebTunnel.name(), ModuleId::Snowflake.name()];
+const RESERVED_PATH_NAMES: [&str; 3] = [
+    ModuleId::WebTunnel.name(),
+    ModuleId::Snowflake.name(),
+    ModuleId::Arti.name(),
+];
 
 fn validate_endpoints(endpoints: &[Endpoint]) -> Result<(), ConfigError> {
     if endpoints.len() > limits::MAX_ENDPOINTS {
@@ -272,7 +277,24 @@ fn validate_endpoints(endpoints: &[Endpoint]) -> Result<(), ConfigError> {
 
 fn validate_transports(transports: &Transports) -> Result<(), ConfigError> {
     validate_webtunnel(&transports.webtunnel)?;
+    validate_arti(transports)?;
     validate_transport("snowflake", &transports.snowflake)
+}
+
+/// Validates `[transports.arti]`. A configured state directory must be
+/// absolute (Arti keeps state there, like `paths.state_dir`); the worker
+/// count is bounded. Omitting `state_dir` selects Arti's own
+/// OS-conventional locations, which need no validation here.
+fn validate_arti(transports: &Transports) -> Result<(), ConfigError> {
+    let arti = &transports.arti;
+    if let Some(dir) = &arti.state_dir {
+        valid_absolute_path("transports.arti.state_dir", dir)?;
+    }
+    check_range(
+        "transports.arti.worker_threads",
+        arti.worker_threads,
+        limits::ARTI_WORKER_THREADS,
+    )
 }
 
 fn validate_transport(name: &str, transport: &TransportConfig) -> Result<(), ConfigError> {
@@ -459,6 +481,7 @@ fn resolve_preferred(
     }
     let transport = match name {
         "webtunnel" => Some(transports.webtunnel.enabled),
+        "arti" => Some(transports.arti.enabled),
         "snowflake" => Some(transports.snowflake.enabled),
         _ => None,
     };

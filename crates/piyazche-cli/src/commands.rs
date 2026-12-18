@@ -44,6 +44,7 @@ pub(crate) const LIMITATIONS: &[&str] = &[
     "Direct TCP is not circumvention. Path selection runs under `run` with manual, prefer, and auto policies; `status` shows a dry-run decision.",
     "WebTunnel is an in-process WebSocket-over-TLS bridge selected with selection.preferred = \"webtunnel\"; it signals the destination in the Upgrade Host header and is not the external WebTunnel executable adapter.",
     "The Snowflake transport is not implemented; enabling it is refused, never simulated.",
+    "Tor (Arti) is optional (`--features arti-transport`) and off by default; it is never enabled implicitly, and the in-process WebTunnel bridge is not supplied to Arti as a Tor bridge.",
     "SNI rewriting and padding are not implemented; segmentation is application-level write splitting, not TCP segmentation, and does not guarantee bypass.",
     "Health probes run only under `run`, bounded by health.connect_timeout_ms; `check` bind-tests the local listener only and never probes.",
     "Adaptive fallback happens only before application data flows; there is no mid-stream path migration once a relay starts.",
@@ -122,6 +123,7 @@ fn error_json(error: &ConfigError) -> Json {
 fn module_enabled(config: &Config, id: ModuleId) -> bool {
     match id {
         ModuleId::WebTunnel => config.transports.webtunnel.enabled,
+        ModuleId::Arti => config.transports.arti.enabled,
         ModuleId::Snowflake => config.transports.snowflake.enabled,
         ModuleId::Sni => config.strategies.sni.enabled,
         ModuleId::Segmentation => config.strategies.segmentation.enabled,
@@ -178,6 +180,8 @@ fn selection_policy(config: &Config) -> SelectionPolicy {
             Some(PathId::Direct)
         } else if name == "webtunnel" {
             Some(PathId::WebTunnel)
+        } else if name == "arti" {
+            Some(PathId::Arti)
         } else if config.endpoints.iter().any(|endpoint| endpoint.id == name) {
             Some(PathId::Direct)
         } else {
@@ -223,11 +227,59 @@ fn endpoint_targets(config: &Config) -> Vec<EndpointTarget> {
         .collect()
 }
 
+/// Enabled transports beyond direct TCP, for the `outbound` status
+/// summaries. Arti appears only in `arti-transport` builds; in other
+/// builds an enabled Arti transport is refused by the plan and shown as
+/// not-implemented in the module list, never as an available outbound.
+fn outbound_extra_names(config: &Config) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if config.transports.webtunnel.enabled {
+        names.push("webtunnel");
+    }
+    #[cfg(feature = "arti-transport")]
+    if config.transports.arti.enabled {
+        names.push("Tor (Arti)");
+    }
+    names
+}
+
+/// Human-readable `outbound:` status line. With only direct TCP enabled
+/// this keeps the long-standing exact wording.
+fn outbound_line(config: &Config) -> String {
+    let extra = outbound_extra_names(config);
+    if extra.is_empty() {
+        "outbound: direct TCP only (inbound SOCKS5 traffic is forwarded to its destination)"
+            .to_string()
+    } else {
+        let mut names = vec!["direct TCP"];
+        names.extend(extra);
+        format!(
+            "outbound: {} (inbound SOCKS5 traffic is forwarded to its destination)",
+            names.join(" + ")
+        )
+    }
+}
+
+/// Machine-readable `outbound` status value (`direct_tcp` when only
+/// direct TCP is enabled, matching long-standing output).
+fn outbound_json_name(config: &Config) -> String {
+    let mut names = vec!["direct_tcp"];
+    if config.transports.webtunnel.enabled {
+        names.push("webtunnel");
+    }
+    #[cfg(feature = "arti-transport")]
+    if config.transports.arti.enabled {
+        names.push("arti");
+    }
+    names.join("+")
+}
+
 /// A selection decision computed without sockets or probes, for `status`
 /// and `check` output. Uses the same rules `run` applies at runtime.
 fn dry_run_decision(config: &Config) -> String {
     match PathRuntime::new(PathRuntimeConfig {
         webtunnel_enabled: config.transports.webtunnel.enabled,
+        arti_enabled: config.transports.arti.enabled,
         endpoints: endpoint_targets(config),
         policy: selection_policy(config),
         health: health_settings(config),
@@ -280,6 +332,9 @@ fn coordination_settings(config: &Config) -> Result<CoordinationSettings, Vec<Is
     }
     if config.transports.snowflake.enabled {
         transports.push("transports.snowflake");
+    }
+    if config.transports.arti.enabled {
+        transports.push("transports.arti");
     }
 
     let policy = match config.selection.unsupported_combination {
@@ -565,10 +620,7 @@ fn status<O: Write, E: Write>(
                 write_line(out, &line);
             }
             write_line(out, &inbound_summary_text(config));
-            write_line(
-                out,
-                "outbound: direct TCP only (inbound SOCKS5 traffic is forwarded to its destination)",
-            );
+            write_line(out, &outbound_line(config));
             write_line(
                 out,
                 "active connections: not applicable (status does not run the listener; `run` reports peak_active when it stops)",
@@ -611,7 +663,7 @@ fn status<O: Write, E: Write>(
                     Json::Array(modules.iter().map(module_json).collect()),
                 ),
                 ("inbound_socks5", socks5_json(config)),
-                ("outbound", Json::Str("direct_tcp".into())),
+                ("outbound", Json::Str(outbound_json_name(config))),
                 ("coordination", coordination_json(&build_plan(config))),
             ]);
             write_line(out, &json.render());
@@ -627,10 +679,7 @@ fn coordination_json(plan: &Result<ExecutionPlan, Vec<Issue>>) -> Json {
             ("status", Json::Str("ready".into())),
             ("transport", Json::Str(plan.transport().name().into())),
             ("policy", Json::Str(plan.policy().as_str().into())),
-            (
-                "fallback",
-                Json::Str("none (no alternative transport in this build)".into()),
-            ),
+            ("fallback", Json::Str(plan.fallback().describe())),
             (
                 "applied",
                 Json::Array(
@@ -1010,6 +1059,49 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
         None
     };
 
+    // Arti client construction happens here, before the listener binds:
+    // an unusable state directory fails fast, like webtunnel trust
+    // material. Construction touches no Tor network traffic (bootstrap
+    // is on demand inside connect attempts), and no state path or Arti
+    // detail is printed beyond the sanitized backend error. In builds
+    // without the feature an enabled Arti transport was already refused
+    // by the plan before this point, so nothing is built here.
+    #[cfg(feature = "arti-transport")]
+    let arti_backend: Option<Arc<piyazche_net::outbound::ArtiBackend>> =
+        if config.transports.arti.enabled {
+            let settings = piyazche_net::outbound::ArtiSettings::new(
+                config
+                    .transports
+                    .arti
+                    .state_dir
+                    .as_ref()
+                    .map(std::path::PathBuf::from),
+                usize::try_from(config.transports.arti.worker_threads).unwrap_or(1),
+            );
+            let backend = match piyazche_net::outbound::ArtiBackend::new(settings) {
+                Ok(backend) => Arc::new(backend),
+                Err(error) => {
+                    sink.emit(LogLevel::Error, "config.arti_unusable", &[]);
+                    write_line(
+                        sink.writer(),
+                        &format!("piyazche: arti backend cannot be created: {error}"),
+                    );
+                    return error.category().exit_code();
+                }
+            };
+            if let Err(error) = backend.init() {
+                sink.emit(LogLevel::Error, "config.arti_unusable", &[]);
+                write_line(
+                    sink.writer(),
+                    &format!("piyazche: arti client cannot be initialized: {error}"),
+                );
+                return error.category().exit_code();
+            }
+            Some(backend)
+        } else {
+            None
+        };
+
     // The path runtime owns the registry, health engine, and selector for
     // the whole run. The engine consults it per attempt and reports every
     // dial outcome back to it.
@@ -1022,6 +1114,7 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
     );
     let runtime = match PathRuntime::new(PathRuntimeConfig {
         webtunnel_enabled: config.transports.webtunnel.enabled,
+        arti_enabled: config.transports.arti.enabled,
         endpoints: endpoint_targets(config),
         policy: policy.clone(),
         health,
@@ -1046,6 +1139,10 @@ fn serve_socks5<I: Read + Send + 'static, O: Write, E: Write>(
     .with_observer(Arc::clone(&runtime) as Arc<dyn ConnectionObserver>);
     if let Some(settings) = webtunnel_settings {
         engine = engine.with_webtunnel(settings);
+    }
+    #[cfg(feature = "arti-transport")]
+    if let Some(backend) = &arti_backend {
+        engine = engine.with_arti(Arc::clone(backend));
     }
     if policy.fallback.enabled {
         engine = engine.with_retry(RetryPolicy {

@@ -23,9 +23,10 @@ use crate::health::engine::{
 
 /// Largest number of distinct paths the standard registry holds.
 ///
-/// This build registers direct TCP and webtunnel, so the real count is at
-/// most two; the larger bound keeps future capacity explicit and testable
-/// without ever growing unbounded.
+/// This build registers direct TCP, webtunnel, and (only in
+/// `arti-transport` builds with Arti enabled) the Arti Tor path, so the
+/// real count is at most three; the larger bound keeps future capacity
+/// explicit and testable without ever growing unbounded.
 pub const MAX_PATHS: usize = 8;
 
 /// Identity of a registered path.
@@ -35,6 +36,11 @@ pub enum PathId {
     Direct,
     /// The in-process WebSocket-over-TLS bridge.
     WebTunnel,
+    /// Arti-backed Tor streams. Registered only when the transport is
+    /// compiled in (`arti-transport`) and enabled in configuration —
+    /// a build without Arti compiled in never registers this path, so
+    /// it can never be selected.
+    Arti,
 }
 
 impl PathId {
@@ -43,6 +49,7 @@ impl PathId {
         match self {
             Self::Direct => "direct",
             Self::WebTunnel => "webtunnel",
+            Self::Arti => "arti",
         }
     }
 
@@ -51,6 +58,7 @@ impl PathId {
         match self {
             Self::Direct => Transport::Direct,
             Self::WebTunnel => Transport::WebTunnel,
+            Self::Arti => Transport::Arti,
         }
     }
 
@@ -58,7 +66,7 @@ impl PathId {
     ///
     /// Direct is listed first, so equal-health ties resolve to the baseline
     /// transport and selection stays deterministic across runs.
-    pub const ORDER: [PathId; 2] = [PathId::Direct, PathId::WebTunnel];
+    pub const ORDER: [PathId; 3] = [PathId::Direct, PathId::WebTunnel, PathId::Arti];
 }
 
 /// Why a registry operation failed. No path contents are included.
@@ -436,6 +444,22 @@ mod tests {
         assert_eq!(registry.len(), 2, "exactly the two known paths survive");
         assert!(registry.get(PathId::Direct).is_some());
         assert!(registry.get(PathId::WebTunnel).is_some());
+    }
+
+    #[test]
+    fn arti_path_identity_is_stable_and_orders_last() {
+        assert_eq!(PathId::Arti.as_str(), "arti");
+        assert_eq!(PathId::Arti.transport(), Transport::Arti);
+        // Deterministic order: direct first, arti last, so equal-health
+        // ties keep resolving to the baseline transports.
+        assert_eq!(
+            PathId::ORDER,
+            [PathId::Direct, PathId::WebTunnel, PathId::Arti]
+        );
+        let record = PathRecord::new(PathId::Arti);
+        assert_eq!(record.id(), PathId::Arti);
+        assert_eq!(record.transport(), Transport::Arti);
+        assert_eq!(record.health().state, HealthState::Unknown);
     }
 
     #[test]
