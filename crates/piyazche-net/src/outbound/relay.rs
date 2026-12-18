@@ -458,6 +458,33 @@ fn close_both(a: &TcpStream, b: &TcpStream) {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    fn fill_until_full(mut stream: &TcpStream) -> u64 {
+        const CHUNK: usize = 16 * 1024;
+        const GUARD: u64 = 512 * 1024 * 1024;
+        let chunk = [0x33u8; CHUNK];
+        let mut accepted = 0u64;
+        let mut refusals = 0;
+        while refusals < 2 {
+            assert!(accepted < GUARD, "the kernel never refused a write");
+            match stream.write(&chunk) {
+                Ok(0) => refusals += 1,
+                Ok(n) => {
+                    accepted += n as u64;
+                    refusals = 0;
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    refusals += 1;
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => panic!("the fill write failed: {error}"),
+            }
+        }
+        accepted
+    }
 
     fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -484,6 +511,7 @@ mod tests {
         let (sender, mut peer) = pair();
         sender.set_write_timeout(Some(POLL_INTERVAL)).unwrap();
         let shutdown = Shutdown::new();
+        let filled = fill_until_full(&sender);
         let payload = vec![0x33u8; 8 * 1024 * 1024];
 
         let mut writer = PolledWriter::new(&sender, Duration::from_millis(300), &shutdown);
@@ -499,7 +527,7 @@ mod tests {
         let mut received = Vec::new();
         peer.read_to_end(&mut received).unwrap();
         assert_eq!(
-            accepted,
+            accepted + filled,
             received.len() as u64,
             "the count must equal the bytes that really arrived"
         );
@@ -511,24 +539,34 @@ mod tests {
 
     #[test]
     fn shutdown_interrupts_a_stalled_write_promptly() {
-        let (sender, _peer) = pair();
+        let (sender, mut peer) = pair();
         sender.set_write_timeout(Some(POLL_INTERVAL)).unwrap();
         let shutdown = Shutdown::new();
+        let filled = fill_until_full(&sender);
         let payload = vec![0u8; 8 * 1024 * 1024];
+        let (ready_tx, ready_rx) = mpsc::channel::<()>();
         let stopper = shutdown.clone();
         let handle = thread::spawn(move || {
-            // Request shutdown once the write is underway. The write itself
-            // does not finish, so this request is the only way it can end.
-            thread::sleep(Duration::from_millis(50));
+            let _ = ready_rx.recv();
             stopper.request();
         });
         let mut writer = PolledWriter::new(&sender, Duration::from_secs(60), &shutdown);
+        ready_tx.send(()).unwrap();
         let started = Instant::now();
-        let (_, result) = write_counted(&mut writer, &payload);
+        let (accepted, result) = write_counted(&mut writer, &payload);
         handle.join().unwrap();
         let error = result.expect_err("shutdown must end the write");
         assert_eq!(error.kind(), ErrorKind::ConnectionAborted);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(write_end(&error, &shutdown), EndReason::Shutdown);
+
+        sender.shutdown(NetShutdown::Both).unwrap();
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).unwrap();
+        assert_eq!(
+            accepted + filled,
+            received.len() as u64,
+            "the count must equal the bytes that really arrived"
+        );
     }
 }

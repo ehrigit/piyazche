@@ -136,9 +136,18 @@ fn client_session(port: u16, echo: u16, gate: Sender<()>) -> u16 {
     drop(first);
 
     let mut second = connect_with_retry(port);
-    let code = socks_connect(&mut second, PLANTED_BAD_HOST, 9);
-    assert_ne!(code, 0, "unresolvable name must fail");
+    let bad_code = socks_connect(&mut second, PLANTED_BAD_HOST, 9);
+    assert!(bad_code <= 7, "illegal SOCKS5 reply code {bad_code}");
     drop(second);
+
+    let refused_port = free_port();
+    let mut third = connect_with_retry(port);
+    let refused_code = socks_connect(&mut third, "127.0.0.1", refused_port);
+    assert_ne!(
+        refused_code, 0,
+        "a refused loopback connect must not report success"
+    );
+    drop(third);
 
     // Closing the gate asks `run` to shut down.
     drop(gate);
@@ -152,6 +161,8 @@ fn planted_config(port: u16) -> String {
          enabled = true\n\
          listen_addr = \"127.0.0.1\"\n\
          port = {port}\n\
+         [outbound]\n\
+         connect_timeout_ms = 2500\n\
          [[endpoints]]\n\
          id = \"planted\"\n\
          host = \"{PLANTED_CONFIG_HOST}\"\n\
