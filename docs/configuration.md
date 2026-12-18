@@ -49,7 +49,7 @@ coordinator (see below). Nothing is started, and nothing is silently ignored.
 | `paths` | validated only (reserved) |
 | `transports.webtunnel` | implemented: in-process WebSocket-over-TLS bridge; runs only when selected with `selection.preferred = "webtunnel"`; enabled but not selected refuses with exit 3 |
 | `transports.arti` | implemented only with `--features arti-transport` (Rust >= 1.92): real Tor streams via Arti; in other builds enabling it makes `run` and `check` exit 4 |
-| `transports.snowflake` | validated only; enabling it makes `run` and `check` exit 4 |
+| `transports.snowflake` | validated only; enabling it makes `run` and `check` exit 4. Snowflake *over Tor* is configured under `transports.arti` instead (external `snowflake-client` PT; see below) |
 | `strategies.segmentation` | implemented: application-level ClientHello write splitting |
 | `strategies.sni`, `strategies.padding` | validated; enabling them is reported as not implemented (exit 4 under `reject`; under `degrade` the strategy is dropped and listed as `strategy.unsupported`, and the other strategies still run) |
 
@@ -229,7 +229,11 @@ When enabled, this transport joins the selection pool: `auto` may pick it per
 connection by measured health, `prefer`/`manual` can pin it with
 `selection.preferred = "webtunnel"`, and `manual` never substitutes away from
 a pinned path. The plan still starts on the deterministic default (direct TCP)
-and states the bounded fallback rule. Snowflake remains refused. See
+and states the bounded fallback rule. To reach a Tor WebTunnel bridge, use
+Arti with an external WebTunnel PT client under `transports.arti`
+(see "Copy-paste configurations"); this in-process transport is not
+wire-compatible with the Tor WebTunnel pluggable transport and is never
+supplied to Arti. See
 `docs/adr/0004`, `docs/adr/0007`, and
 `docs/reports/phase-8-webtunnel-transport.md`.
 
@@ -288,7 +292,16 @@ destinations are not supported.
 
 ### `[transports.snowflake]`
 
-Not implemented. Enabling it makes `run` and `check` exit 4 and nothing starts.
+Not implemented as a dedicated transport. Enabling it makes `run` and
+`check` exit 4 and nothing starts.
+
+Snowflake over Tor does not use this section. In an `--features
+arti-transport` build, configure a Snowflake bridge line and an external
+`snowflake-client` pluggable transport under `[transports.arti]` (managed
+or unmanaged form; see "Copy-paste configurations", example 5). piyazche
+bundles no Snowflake binary and has not verified a Snowflake bridge
+end-to-end; until an operator confirms it on their network, treat that
+route as operator-verified only.
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
@@ -383,6 +396,157 @@ is always reported as "none".
 
 `upload` accepts only `"never"`. Diagnostics are never uploaded automatically,
 and this build has no upload code path.
+
+## Copy-paste configurations
+
+Each example below is a complete file. Validate it with
+`piyazche config validate --config <file>` before use, replace the
+schematic values (`192.0.2.55`, `<fingerprint>`, example hosts and paths)
+with your own, and keep real bridge lines in a private file — they are
+secrets and are never printed by piyazche, but the file itself is yours
+to protect. Examples 3-5 need a build compiled with
+`--features arti-transport`; in any other build they validate as schema
+but `run`/`check` refuse them (exit 4).
+
+### Example 1: direct TCP
+
+```toml
+config_version = 1
+
+[inbound.socks5]
+enabled = true
+listen_addr = "127.0.0.1"
+port = 1080
+
+[outbound]
+connect_timeout_ms = 10000
+```
+
+### Example 2: standalone in-process WebTunnel
+
+This is the in-process WebSocket-over-TLS bridge (`transports.webtunnel`),
+pinned with `manual`. It is **not** the Tor WebTunnel pluggable transport
+and cannot reach a Tor bridge; for that, see example 4.
+
+```toml
+config_version = 1
+
+[inbound.socks5]
+enabled = true
+listen_addr = "127.0.0.1"
+port = 1080
+
+[selection]
+mode = "manual"
+preferred = "webtunnel"
+fallback_enabled = false
+
+[transports.webtunnel]
+enabled = true
+wss_url = "wss://tunnel.example.com:443/path"
+```
+
+### Example 3: direct Arti (Tor, no bridges)
+
+```toml
+config_version = 1
+
+[inbound.socks5]
+enabled = true
+listen_addr = "127.0.0.1"
+port = 1080
+
+[selection]
+mode = "manual"
+preferred = "arti"
+fallback_enabled = false
+
+[transports.arti]
+enabled = true
+```
+
+### Example 4: Arti + external WebTunnel PT (managed, then unmanaged)
+
+You supply a Tor WebTunnel PT client binary (for example the
+`webtunnel-client` from the Tor Project's distribution); piyazche
+bundles none and the in-process webtunnel above is not a substitute.
+
+Managed form (Arti spawns and monitors the binary):
+
+```toml
+config_version = 1
+
+[inbound.socks5]
+enabled = true
+listen_addr = "127.0.0.1"
+port = 1080
+
+[selection]
+mode = "manual"
+preferred = "arti"
+fallback_enabled = false
+
+[transports.arti]
+enabled = true
+bridges = ["Bridge webtunnel 192.0.2.55:443 <fingerprint> url=https://bridge.example/tunnel ver=1.0.0"]
+
+[[transports.arti.pt_transports]]
+protocols = ["webtunnel"]
+path = "/usr/local/bin/webtunnel-client"
+```
+
+Unmanaged form (you run the PT client yourself; only its loopback
+listener address is configured):
+
+```toml
+[[transports.arti.pt_transports]]
+protocols = ["webtunnel"]
+proxy_addr = "127.0.0.1:11080"
+```
+
+(Replace the whole `[[transports.arti.pt_transports]]` entry with the
+unmanaged form; do not set both `path` and `proxy_addr`.)
+
+### Example 5: Arti + external Snowflake PT (managed, then unmanaged)
+
+You supply a `snowflake-client` binary and a Snowflake bridge line;
+piyazche bundles none and this route is not verified end-to-end by the
+project. Snowflake clients also need broker/domain-front configuration
+for the binary itself, passed through `arguments` (managed form) or
+your own command line (unmanaged form).
+
+Managed form:
+
+```toml
+config_version = 1
+
+[inbound.socks5]
+enabled = true
+listen_addr = "127.0.0.1"
+port = 1080
+
+[selection]
+mode = "manual"
+preferred = "arti"
+fallback_enabled = false
+
+[transports.arti]
+enabled = true
+bridges = ["Bridge snowflake 192.0.2.55:443 <fingerprint>"]
+
+[[transports.arti.pt_transports]]
+protocols = ["snowflake"]
+path = "/usr/local/bin/snowflake-client"
+arguments = ["-url", "https://broker.example/"]
+```
+
+Unmanaged form:
+
+```toml
+[[transports.arti.pt_transports]]
+protocols = ["snowflake"]
+proxy_addr = "127.0.0.1:11080"
+```
 
 ## Validation order
 

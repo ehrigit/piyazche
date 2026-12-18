@@ -154,7 +154,10 @@ file would appear, and the test fails.
 - Linux aarch64: type-checked only (`cargo check --target aarch64-unknown-linux-gnu`
   with a 1.88.0 standard library). Not linked, not run. Termux: not built or run on a
   device. See `docs/platforms.md`.
-- Snowflake: not implemented, so only its refusal path is tested. WebTunnel is
+- Snowflake: the dedicated transport is not implemented, so only its refusal
+  path is tested; Snowflake over Tor (Arti + external `snowflake-client` PT)
+  is configuration-only coverage — every copy-paste example is
+  schema-validated, but no Snowflake bridge is ever contacted. WebTunnel is
   implemented and tested on loopback only; no real WebTunnel or Tor endpoint was
   contacted. Health probes run against loopback fixtures and configured test
   targets only; no public-Internet endpoint is ever probed, so probe behaviour

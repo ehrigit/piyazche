@@ -75,6 +75,7 @@ struct Running {
     port: u16,
     stderr: mpsc::Receiver<String>,
     collected: String,
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -99,14 +100,14 @@ impl Running {
             .parse()
             .unwrap();
         // Keep draining stdout so the child never blocks on a full pipe.
-        thread::spawn(move || {
+        let stdout_reader = thread::spawn(move || {
             let mut rest = String::new();
             let _ = reader.read_to_string(&mut rest);
         });
 
         let (sender, stderr) = mpsc::channel();
         let pipe = child.stderr.take().unwrap();
-        thread::spawn(move || {
+        let stderr_reader = thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 if sender.send(line).is_err() {
                     break;
@@ -118,6 +119,7 @@ impl Running {
             port,
             stderr,
             collected: String::new(),
+            readers: vec![stdout_reader, stderr_reader],
         }
     }
 
@@ -155,8 +157,13 @@ impl Running {
             );
             thread::sleep(Duration::from_millis(20));
         };
-        // Drain whatever log lines are still in the pipe.
-        while let Ok(line) = self.stderr.recv_timeout(Duration::from_millis(200)) {
+        // The reader threads end when the pipes close at exit; joining
+        // them guarantees every line was forwarded, after which the
+        // channel holds exactly the lines nobody consumed yet.
+        for reader in std::mem::take(&mut self.readers) {
+            let _ = reader.join();
+        }
+        while let Ok(line) = self.stderr.try_recv() {
             self.collected.push_str(&line);
             self.collected.push('\n');
         }

@@ -130,6 +130,7 @@ struct Running {
     listening: mpsc::Receiver<String>,
     stdout: Arc<Mutex<String>>,
     stderr: Arc<Mutex<String>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -147,7 +148,7 @@ impl Running {
         let stdout_pipe = child.stdout.take().unwrap();
         let stdout = Arc::new(Mutex::new(String::new()));
         let out_sink = Arc::clone(&stdout);
-        thread::spawn(move || {
+        let stdout_reader = thread::spawn(move || {
             let mut reader = BufReader::new(stdout_pipe);
             let mut first = String::new();
             if reader.read_line(&mut first).is_ok() {
@@ -161,7 +162,7 @@ impl Running {
         let stderr_pipe = child.stderr.take().unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let err_sink = Arc::clone(&stderr);
-        thread::spawn(move || {
+        let stderr_reader = thread::spawn(move || {
             let mut text = String::new();
             let _ = BufReader::new(stderr_pipe).read_to_string(&mut text);
             *err_sink.lock().unwrap() = text;
@@ -172,6 +173,7 @@ impl Running {
             listening,
             stdout,
             stderr,
+            readers: vec![stdout_reader, stderr_reader],
         }
     }
 
@@ -202,8 +204,11 @@ impl Running {
             );
             thread::sleep(Duration::from_millis(20));
         };
-        // Readers finish once the pipes close.
-        thread::sleep(Duration::from_millis(100));
+        // The reader threads end when the pipes close at exit; joining
+        // them guarantees every byte was captured before it is read.
+        for reader in std::mem::take(&mut self.readers) {
+            let _ = reader.join();
+        }
         let out = self.stdout.lock().unwrap().clone();
         let err = self.stderr.lock().unwrap().clone();
         (status.code().unwrap_or(-1), out, err)

@@ -405,3 +405,30 @@ gate is not met: three Termux crate tests fail and are unresolved, the required 
 clippy, and build results were not re-run in this environment, benchmarks are not
 measured, there is no CI, no artifact, no licence, and no owner approval. Phase 8 has not
 been started.
+
+## Addendum (final completion pass, after PR #5 merged)
+
+The three Termux test failures recorded in section 6 have been addressed in
+the test suite, following the analysis in section 7:
+
+- Privacy test: the `.invalid` outcome assertion now accepts the two honest
+  resolver outcomes (success or host-unreachable), records the actual reply
+  in the failure message, and keeps a deterministic refused-loopback
+  assertion. The blanket `<= 7` check from the earlier interim fix is gone.
+- Relay stalled-write tests: a deterministic `Write` double now covers the
+  idle-timeout and shutdown contracts with exact counts on every platform;
+  the real-socket variants fill until a full second passes without progress,
+  which is robust against kernel buffer autotuning.
+- The interim fix from the owner (commit `581857e`) is superseded by the
+  above; its root-cause analysis here was correct.
+
+Also since that report: CI exists on `main` (`.github/workflows/ci.yml`,
+`live-tor.yml`, `update-lockfile.yml`); several sleep-and-hope tests were
+made deterministic (pipe-reader thread joins in the CLI harnesses,
+signal-synchronized segmentation shutdown tests, event-synchronized
+silent-handshake test); the endpoint/transport health-evidence split is
+pinned by a unit test; `EndpointTarget` debug output redacts the host; and
+Snowflake-over-Tor is documented through the Arti PT boundary with
+copy-paste examples. Still open and owned outside this pass: re-running the
+suite on the Termux device, benchmarks, licence, signing, and release
+approval. The closure statement above remains accurate for those items.

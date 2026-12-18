@@ -130,6 +130,7 @@ struct Running {
     listening: mpsc::Receiver<String>,
     stdout: Arc<Mutex<String>>,
     stderr: Arc<Mutex<String>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -150,7 +151,7 @@ impl Running {
         let stdout_pipe = child.stdout.take().unwrap();
         let stdout = Arc::new(Mutex::new(String::new()));
         let out_sink = Arc::clone(&stdout);
-        thread::spawn(move || {
+        let stdout_reader = thread::spawn(move || {
             let mut reader = BufReader::new(stdout_pipe);
             let mut all = String::new();
             let mut line = String::new();
@@ -167,7 +168,7 @@ impl Running {
         let stderr_pipe = child.stderr.take().unwrap();
         let stderr = Arc::new(Mutex::new(String::new()));
         let err_sink = Arc::clone(&stderr);
-        thread::spawn(move || {
+        let stderr_reader = thread::spawn(move || {
             let mut text = String::new();
             let _ = BufReader::new(stderr_pipe).read_to_string(&mut text);
             *err_sink.lock().unwrap() = text;
@@ -178,6 +179,7 @@ impl Running {
             listening,
             stdout,
             stderr,
+            readers: vec![stdout_reader, stderr_reader],
         }
     }
 
@@ -207,7 +209,11 @@ impl Running {
             );
             thread::sleep(Duration::from_millis(20));
         };
-        thread::sleep(Duration::from_millis(100));
+        // The reader threads end when the pipes close at exit; joining
+        // them guarantees every byte was captured before it is read.
+        for reader in std::mem::take(&mut self.readers) {
+            let _ = reader.join();
+        }
         let out = self.stdout.lock().unwrap().clone();
         let err = self.stderr.lock().unwrap().clone();
         (status.code().unwrap_or(-1), out, err)
@@ -546,13 +552,32 @@ fn planted_secrets_never_reach_logs_for_success_failure_rejection_and_timeout() 
         let (_c, reply) = socks_connect(proxy, free_port());
         assert_ne!(reply, 0);
     }
-    // Timeout: a stalled handshake that never finishes its greeting.
+    // Timeout: a stalled handshake that never finishes its greeting. The
+    // server closes it when the handshake timeout expires; wait for that
+    // close (bounded by DEADLINE) instead of sleeping a guessed interval
+    // that a loaded machine can miss, leaving the only slot occupied.
     {
         let mut stalled = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy)).unwrap();
+        stalled
+            .set_read_timeout(Some(DEADLINE))
+            .expect("stalled read timeout");
         stalled.write_all(&[5]).unwrap();
-        thread::sleep(Duration::from_millis(600));
         let mut buf = [0u8; 1];
-        let _ = stalled.read(&mut buf);
+        loop {
+            match stalled.read(&mut buf) {
+                Ok(0) => break, // server closed the stalled handshake
+                Ok(_) => {}     // no reply is expected; the close is the signal
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    panic!("server did not close the stalled handshake within {DEADLINE:?}");
+                }
+                Err(_) => break, // a reset is also a close
+            }
+        }
     }
     // Rejection: hold the only slot, then try once more.
     {

@@ -129,9 +129,36 @@ fn shutdown_closes_an_open_relay_promptly() {
 fn shutdown_during_a_silent_handshake_does_not_hang() {
     let server = Harness::start(8, Duration::from_secs(30), Duration::from_secs(30));
     let _silent = connect(server.addr);
-    std::thread::sleep(Duration::from_millis(150));
+    // Wait until the server reports the accept, so shutdown really does
+    // land while the handshake is pending. A fixed sleep would race a
+    // loaded machine and could turn this into a vacuous pass. Events
+    // consumed here are put back below so the bookkeeping assertions
+    // still see the full stream.
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match server.events.recv_timeout(Duration::from_millis(10)) {
+            Ok(event) => {
+                let opened = matches!(event, Event::ConnectionOpened { .. });
+                seen.push(event);
+                if opened {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "server never accepted the silent client"
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("event channel closed before the accept was reported");
+            }
+        }
+    }
     let started = Instant::now();
-    let (_, events) = server.stop();
+    let (_, mut events) = server.stop();
+    events.splice(0..0, seen);
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_all_closed(&events);
 }

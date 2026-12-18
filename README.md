@@ -37,10 +37,11 @@ against any real middlebox. Read the status table before relying on any feature.
   like every other path (`selection.preferred = "arti"`, or the `auto` pool).
   Arti bridges/pluggable transports are configurable in the same builds
   (user-provided PT binary or loopback listener; the in-process webtunnel
-  is a separate path, not a Tor PT).
+  is a separate path, not a Tor PT). With bridges configured Arti insists
+  on them and fails closed instead of silently using public relays.
   Enabling it in a build without the feature is refused (exit 4), never
-  silently replaced with direct TCP. No bridges or pluggable transports are
-  configured. See `docs/adr/0008`
+  silently replaced with direct TCP. See `docs/adr/0008` and the
+  copy-paste configurations in `docs/configuration.md`
 - Path selection (`selection`): a bounded in-process registry of outbound paths
   (direct, plus webtunnel when enabled, plus arti in `arti-transport` builds) with per-path **transport health**
   (did the handshake complete?) and **endpoint health** (did a destination
@@ -87,10 +88,16 @@ against any real middlebox. Read the status table before relying on any feature.
 
 ### Not implemented yet
 
-- Snowflake transport (`transports.snowflake`): may be enabled in config, but it
-  is always refused (even under `degrade`) and nothing is started. The external
-  transport executable adapters (including ROADMAP's
-  `piyazche-transport-webtunnel`) are not implemented either.
+- Snowflake as a dedicated transport (`transports.snowflake`): may be enabled
+  in config, but it is always refused (even under `degrade`) and nothing is
+  started. Snowflake *over Tor* is reachable in `arti-transport` builds by
+  configuring an external `snowflake-client` pluggable transport plus a
+  Snowflake bridge line under `transports.arti` (managed or unmanaged;
+  end-to-end operation is not verified by this project — see
+  `docs/configuration.md`). The external transport executable adapters
+  (including ROADMAP's `piyazche-transport-webtunnel`) are not implemented
+  either; Tor WebTunnel bridges likewise use an external PT client binary
+  through Arti, never the in-process webtunnel.
 - SNI rewriting (`strategies.sni`): reported as not implemented. Nothing is rewritten
   or spoofed.
 - Padding (`strategies.padding`): reported as not implemented. Direct TCP has no
@@ -118,7 +125,7 @@ Implementation status in this build:
 | Padding | NotImplemented |
 | WebTunnel transport (in-process WebSocket over TLS) | Implemented |
 | Tor transport (Arti, `--features arti-transport` builds only) | Implemented (optional feature; refusing when enabled in other builds) |
-| Snowflake transport | Unsupported (refused when enabled) |
+| Snowflake transport | Dedicated section unsupported (refused when enabled); via Arti + external `snowflake-client` PT (unverified end-to-end) |
 | Signal shutdown (SIGINT/SIGTERM) | NotImplemented |
 
 Every future module defaults to `enabled = false`.
@@ -129,10 +136,12 @@ Every future module defaults to `enabled = false`.
   and a manual SOCKS5 check over IPv4 and IPv6 loopback.
 - Checked, not run: Linux aarch64 (`aarch64-unknown-linux-gnu`), type-check only.
 - Android via Termux (aarch64, no root), owner-reported: clippy and `cargo build
-  --workspace` PASS; `check`, `status`, and `run` executed. **The crate test suite is not
-  passing on Termux: three tests fail** and are under investigation. The optional Arti
-  build is not verified on Termux (see [`docs/termux.md`](docs/termux.md)). The agent did not
-  reproduce these results. See [`docs/platforms.md`](docs/platforms.md) and
+  --workspace` PASS; `check`, `status`, and `run` executed. The three test
+  failures previously reported there (an environment-dependent DNS outcome and
+  two kernel-buffer-size assumptions) have been fixed deterministically in the
+  test suite; re-running the full suite on the device is still outstanding.
+  The optional Arti build is not verified on Termux (see
+  [`docs/termux.md`](docs/termux.md)). See [`docs/platforms.md`](docs/platforms.md) and
   [`docs/reports/final-project-completion.md`](docs/reports/final-project-completion.md).
 
 ## Quick start

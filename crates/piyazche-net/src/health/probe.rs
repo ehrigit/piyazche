@@ -50,7 +50,7 @@ const PROBE_TLS_BUFFER_LIMIT: usize = 64 * 1024;
 
 /// A configured destination used as a probe target. Carried for probing
 /// only; never included in diagnostic output.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct EndpointTarget {
     /// The endpoint id from configuration.
     pub id: String,
@@ -58,6 +58,20 @@ pub struct EndpointTarget {
     pub port: u16,
     /// Whether the endpoint is expected to speak TLS.
     pub tls: bool,
+}
+
+/// The host is a configured destination name: it must never reach logs,
+/// diagnostics, or CLI output, so the redacted `Debug` shows only the
+/// id and port.
+impl std::fmt::Debug for EndpointTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EndpointTarget")
+            .field("id", &self.id)
+            .field("host", &"<configured>")
+            .field("port", &self.port)
+            .field("tls", &self.tls)
+            .finish()
+    }
 }
 
 /// What to probe.

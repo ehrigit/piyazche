@@ -8,6 +8,31 @@ published.** The release is blocked; see `docs/reports/final-project-completion.
 
 ### Implemented and tested in this build
 
+- Deterministic test-suite fixes (no production behaviour change): the two
+  relay stalled-write tests no longer depend on kernel buffer sizes — a
+  `Write`-double now covers the idle-timeout and shutdown contracts exactly,
+  and the real-socket variants fill until a full second without progress
+  (autotuning-proof); the privacy test accepts the two honest resolver
+  outcomes for a `.invalid` name (success or host-unreachable, recorded in
+  the failure message) while keeping a deterministic refused-loopback
+  assertion; CLI integration harnesses join their pipe-reader threads
+  instead of sleeping a guessed interval after process exit; segmentation
+  shutdown tests and the silent-handshake lifecycle test synchronize on
+  signals/events instead of sleeps; the combined timeout test waits for the
+  server's handshake-timeout close.
+- Health-evidence classification pinned by a unit test: refused and
+  resolution failures are endpoint evidence only; timeouts, unreachable
+  networks, and backend failures (including Tor circuit/bootstrap problems)
+  are transport evidence only.
+- `EndpointTarget` debug output redacts the configured host (the type is
+  also reached through `ProbeRequest`).
+- Copy-paste example configurations for direct TCP, standalone in-process
+  WebTunnel, direct Arti, Arti + external WebTunnel PT (managed and
+  unmanaged), and Arti + external Snowflake PT (managed and unmanaged) in
+  `docs/configuration.md`, all schema-validated; Snowflake documentation now
+  consistently describes the Arti-PT route while the dedicated
+  `[transports.snowflake]` section remains refused.
+
 - Local SOCKS5 inbound listener: CONNECT over IPv4, IPv6, and domain names, no
   authentication, loopback only (refused for public addresses in configuration and at
   bind time).

@@ -1363,4 +1363,39 @@ mod tests {
         }
         assert!(runtime.take_decisions().len() <= DECISION_LOG);
     }
+    /// The health-evidence contract, pinned: endpoint evidence
+    /// (refused, unresolvable) must never poison transport health, and
+    /// transport evidence (timeouts, unreachable networks, backend
+    /// failures such as Tor circuit/bootstrap problems) must never be
+    /// charged to the endpoint.
+    #[test]
+    fn failure_dimension_keeps_endpoint_and_transport_evidence_separate() {
+        use crate::coordination::CoordinationError;
+        use crate::outbound::ConnectFailure;
+
+        let endpoint = [ConnectFailure::Refused, ConnectFailure::ResolutionFailed];
+        for failure in endpoint {
+            assert_eq!(
+                failure_dimension(&failure),
+                Dimension::Endpoint,
+                "{failure:?} is endpoint evidence"
+            );
+        }
+
+        let transport = [
+            ConnectFailure::Timeout,
+            ConnectFailure::NetworkUnreachable,
+            ConnectFailure::HostUnreachable,
+            ConnectFailure::Failed,
+            ConnectFailure::ResolverBusy,
+            ConnectFailure::Coordination(CoordinationError::Rejected(Vec::new())),
+        ];
+        for failure in transport {
+            assert_eq!(
+                failure_dimension(&failure),
+                Dimension::Transport,
+                "{failure:?} is transport evidence"
+            );
+        }
+    }
 }
